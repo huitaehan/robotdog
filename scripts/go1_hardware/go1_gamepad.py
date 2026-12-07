@@ -121,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
 
         state = "Stand requested" if armed else "Disarmed"
         if self.server.transport is None:
-            state = "DRY RUN | " + state
+            state = getattr(self.server, "steering_label", "DRY RUN | ") + state
         self.respond(
             f"{state} | forward={forward:+.2f} lateral={lateral:+.2f} yaw={yaw:+.2f}".encode(),
             "text/plain; charset=utf-8",

@@ -1,4 +1,4 @@
-"""Run a zero-velocity Walk These Ways stand on the Pi's existing bridge."""
+"""Run a powered stand or short GameSir trial through the Pi bridge."""
 
 import argparse
 import os
@@ -49,7 +49,7 @@ def replace_once(source, before, after):
     return source.replace(before, after, 1)
 
 
-def prepare_stand(script, directory):
+def prepare_stand(script, directory, gamepad=False):
     runner = replace_once(RUNNER, '"--test", "floor_walk"', '"--test", "floor_stand"')
     runner = replace_once(
         runner,
@@ -94,9 +94,34 @@ policy_np.NumpyPolicy = use_wtw""",
         raise SystemExit(f"Powered stand incomplete. Last phase: {prompt.phase}.")
 """.rstrip(),
     )
+    if gamepad:
+        runner = replace_once(
+            runner,
+            'if np.any(np.asarray(cmd) != 0):',
+            'if not (0.0 <= cmd[0] <= 0.12 and cmd[1] == cmd[2] == 0):',
+        )
+        runner = replace_once(
+            runner,
+            "Powered stand requires a zero velocity command.",
+            "Powered GameSir trial requires a bounded forward-only command.",
+        )
+        runner = replace_once(
+            runner, "gamepad = GamepadSteering()", "gamepad = GamepadSteering(powered=True)",
+        )
+        runner = replace_once(
+            runner,
+            """    if gamepad is not None:
+        gamepad.wait_for_arm()
+        print("GameSir armed; ready to start dry bridge.", flush=True)
+        if sys.stdin.readline().strip() != "start":
+            raise SystemExit("Dry bridge startup did not complete.")
+""",
+            "",
+        )
+
     runner_command = " ".join(
         shlex.quote(part)
-        for part in (sys.executable, "-u", "-c", runner, str(directory), "scripted")
+        for part in (sys.executable, "-u", "-c", runner, str(directory), "gamepad" if gamepad else "scripted")
     )
     script = replace_once(
         script,
@@ -105,12 +130,13 @@ policy_np.NumpyPolicy = use_wtw""",
     )
     script = replace_once(script, '[ -f ./policy_weights.npz ]', '[ -f ./wtw_stock.npz ]')
     script = replace_once(script, "policy_weights.npz missing", "wtw_stock.npz missing")
-    script = replace_confirmation(script)
+    script = replace_confirmation(script, "LYING CLEAR GAMEPAD" if gamepad else "LYING CLEAR STAND")
     script = add_sport_handoff(script)
     script = replace_once(
         script,
         'echo "The robot will STAND UP, the learned POLICY stands 3 s, WALKS FORWARD at most 1 m (0.35 m/s, 2.8 s), stands 3 s,"',
-        'echo "The robot will STAND UP and run Walk These Ways briefly with zero requested velocity."',
+        ('echo "The robot will STAND UP and allow GameSir forward steering for 3 policy seconds."'
+         if gamepad else 'echo "The robot will STAND UP and run Walk These Ways briefly with zero requested velocity."'),
     )
     script = replace_once(
         script,
@@ -246,27 +272,32 @@ python3 /home/pi/go1-keyboard/pause-controllers.py || exit 2
     return script[:first] + handoff + script[last:]
 
 
-def replace_confirmation(script):
+def replace_confirmation(script, phrase):
     script = replace_once(
         script, 'read -r -p "Type LYING CLEAR WALK to continue: " ans',
-        'read -r -p "Type LYING CLEAR STAND to continue: " ans',
+        f'read -r -p "Type {phrase} to continue: " ans',
     )
     return replace_once(
         script, 'if [ "$ans" != "LYING CLEAR WALK" ]; then',
-        'if [ "$ans" != "LYING CLEAR STAND" ]; then',
+        f'if [ "$ans" != "{phrase}" ]; then',
     )
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true", help="offer the operator prompt for a powered stand")
+    parser.add_argument("--gamepad", action="store_true", help="enable the short forward-only trial")
     args = parser.parse_args()
     directory = Path(__file__).resolve().parent
     original = directory / "run_floor_walk_test.sh"
     for name in ("lowlevel_bridge", "runner.py", "policy_meta.json", "wtw_stock.npz"):
         if not (directory / name).is_file():
             raise SystemExit(f"Missing {directory / name}. No test started.")
-    script = prepare_stand(original.read_text(), directory)
+    if args.gamepad:
+        for name in ("go1_gamepad.py", "wtw_gamepad_dry.py"):
+            if not (directory / name).is_file():
+                raise SystemExit(f"Missing {directory / name}. No test started.")
+    script = prepare_stand(original.read_text(), directory, args.gamepad)
     subprocess.run(["bash", "-n", "-c", script], check=True)
     if not args.run:
         print("PASS: local deployment script matches the powered-stand wrapper. No robot traffic.")

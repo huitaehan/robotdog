@@ -1,4 +1,4 @@
-"""Feed browser GameSir input into a simulated Pi floor walk."""
+"""Feed browser GameSir input into the Pi runner."""
 
 from http.server import HTTPServer
 from threading import Thread
@@ -8,12 +8,16 @@ import go1_gamepad
 
 
 class BrowserSteering(go1_gamepad.SteeringInput):
-    def __init__(self):
+    def __init__(self, powered):
         super().__init__()
+        self.powered = powered
         self.latest = (0.0, False, (0.0, 0.0, 0.0))
 
     def update(self, packet, now):
         result = super().update(packet, now)
+        if self.powered:
+            armed, forward, _, _ = result
+            result = (armed, min(0.12, max(0.0, forward)), 0.0, 0.0)
         self.latest = (now, result[0], result[1:])
         return result
 
@@ -25,32 +29,42 @@ class BrowserSteering(go1_gamepad.SteeringInput):
 
 
 class GamepadSteering:
-    def __init__(self):
-        self.input = BrowserSteering()
+    def __init__(self, powered=False):
+        self.powered = powered
+        self.input = BrowserSteering(powered)
         self.saw_motion = False
         self.saw_zero = False
         self.server = HTTPServer(("127.0.0.1", 8765), go1_gamepad.Handler)
         self.server.steering = self.input
         self.server.transport = None
+        self.server.steering_label = "POWERED TEST | " if powered else "DRY RUN | "
         self.thread = Thread(target=self.server.serve_forever, daemon=True)
 
     def start(self):
         from deploy import runner_core
 
         go1_gamepad.PAGE = go1_gamepad.PAGE.replace(
-            b"press A to request stand.", b"press A to arm simulated steering.",
+            b"press A to request stand.", b"press A to arm steering.",
         ).replace(
             b"Wait for the robot to stand.", b"Wait for POLICY in the Pi terminal.",
         )
-        original = runner_core.FloorWalkTest
+        trial_name = "FloorStandTest" if self.powered else "FloorWalkTest"
+        original = getattr(runner_core, trial_name)
 
-        def floor_walk(*args, **kwargs):
+        def steerable_trial(*args, **kwargs):
             trial = original(*args, **kwargs)
             step = trial.fsm.step
 
-            def simulated_step(*state, **extra):
+            ready = not self.powered
+
+            def steering_step(*state, **extra):
+                nonlocal ready
                 if trial.phase == "POLICY":
                     velocity = self.input.velocity()
+                    if not any(velocity):
+                        ready = True
+                    if not ready:
+                        velocity = (0.0, 0.0, 0.0)
                     trial.fsm.set_cmd(velocity)
                     if any(velocity) and not self.saw_motion:
                         self.saw_motion = True
@@ -60,12 +74,13 @@ class GamepadSteering:
                         print("PASS: GameSir steering and return to zero.", flush=True)
                 return step(*state, **extra)
 
-            trial.fsm.step = simulated_step
+            trial.fsm.step = steering_step
             return trial
 
-        runner_core.FloorWalkTest = floor_walk
+        setattr(runner_core, trial_name, steerable_trial)
         self.thread.start()
-        print("Dry-run GameSir page ready on Pi port 8765.", flush=True)
+        mode = "Powered test" if self.powered else "Dry-run"
+        print(f"{mode} GameSir page ready on Pi port 8765.", flush=True)
 
     def wait_for_arm(self):
         deadline = time.monotonic() + 120
