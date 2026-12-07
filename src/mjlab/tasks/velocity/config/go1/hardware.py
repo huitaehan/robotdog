@@ -1,4 +1,4 @@
-"""Flat-floor training and export for the Go1 Edu low-level bridge."""
+"""Training and export for the Go1 Edu low-level bridge."""
 
 import math
 from dataclasses import replace
@@ -6,12 +6,17 @@ from dataclasses import replace
 from mjlab.actuator import BuiltinPositionActuatorCfg
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp.actions import JointPositionAction, JointPositionActionCfg
+from mjlab.managers import TerminationTermCfg
 from mjlab.tasks.velocity.mdp import UniformVelocityCommandCfg
+from mjlab.tasks.velocity.mdp.terminations import terrain_edge_reached
 from mjlab.tasks.velocity.rl import VelocityOnPolicyRunner
+from mjlab.terrains import SubTerrainCfg, TerrainGeneratorCfg
+from mjlab.terrains.config import flat, hf_pyramid_slope, hf_pyramid_slope_inv
 
 from .env_cfgs import unitree_go1_flat_env_cfg
 
 GO1_HARDWARE_TASK = "Mjlab-Velocity-Flat-Unitree-Go1-Hardware"
+GO1_SLOPE_HARDWARE_TASK = "Mjlab-Velocity-Slope-Unitree-Go1-Hardware"
 
 
 def unitree_go1_hardware_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
@@ -63,8 +68,54 @@ def unitree_go1_hardware_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   return cfg
 
 
+def unitree_go1_slope_hardware_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+  """Train on flat ground and gentle slopes with the same hardware actor."""
+  cfg = unitree_go1_hardware_env_cfg(play=play)
+  terrain = cfg.scene.terrain
+  assert terrain is not None
+  terrain.terrain_type = "generator"
+  sub_terrains: dict[str, SubTerrainCfg]
+  if play:
+    # A repeatable uphill test with a level starting platform.
+    grade = math.tan(math.radians(8.0))
+    sub_terrains = {
+      "uphill": hf_pyramid_slope_inv(slope_range=(grade, grade), platform_width=1.2)
+    }
+    cfg.events.pop("randomize_terrain", None)
+  else:
+    grade_range = (math.tan(math.radians(3.0)), math.tan(math.radians(12.0)))
+    sub_terrains = {
+      "flat": flat(proportion=0.25),
+      "uphill": hf_pyramid_slope_inv(
+        proportion=0.375, slope_range=grade_range, platform_width=1.2
+      ),
+      "downhill": hf_pyramid_slope(
+        proportion=0.375, slope_range=grade_range, platform_width=1.2
+      ),
+    }
+  # Use ordered rows to guarantee coverage of the configured slope grades.
+  # All rows are eligible for spawning, including at the start of training.
+  terrain.terrain_generator = TerrainGeneratorCfg(
+    size=(6.0, 6.0),
+    curriculum=True,
+    num_rows=1 if play else 4,
+    sub_terrains=sub_terrains,
+  )
+  cfg.sim.mujoco.iterations = 20
+  cfg.sim.mujoco.ls_iterations = 40
+  pose_range = cfg.events["reset_base"].params["pose_range"]
+  pose_range.update(x=(-0.1, 0.1), y=(-0.1, 0.1))
+  # Reset before the outer edge of the patch, where neighboring tiles can meet.
+  cfg.terminations["terrain_edge"] = TerminationTermCfg(
+    func=terrain_edge_reached, time_out=True, params={"threshold_fraction": 0.8}
+  )
+  return cfg
+
+
 class Go1HardwareOnPolicyRunner(VelocityOnPolicyRunner):
   """Export the actuator order and limits alongside the standard actor metadata."""
+
+  hardware_profile = GO1_HARDWARE_TASK
 
   def get_export_metadata(self, run_name: str) -> dict[str, list | str | float]:
     metadata = super().get_export_metadata(run_name)
@@ -72,10 +123,14 @@ class Go1HardwareOnPolicyRunner(VelocityOnPolicyRunner):
     action = env.action_manager.get_term("joint_pos")
     assert isinstance(action, JointPositionAction)
     metadata.update(
-      go1_hardware_profile=GO1_HARDWARE_TASK,
+      go1_hardware_profile=self.hardware_profile,
       policy_dt=env.step_dt,
       action_joint_names=list(action.target_names),
       action_offset=action.offset[0].cpu().tolist(),  # ty: ignore[not-subscriptable]
       action_target_clip=action._clip[0].cpu().tolist(),
     )
     return metadata
+
+
+class Go1SlopeHardwareOnPolicyRunner(Go1HardwareOnPolicyRunner):
+  hardware_profile = GO1_SLOPE_HARDWARE_TASK

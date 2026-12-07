@@ -10,6 +10,8 @@ Added
 
 - Added a flat-floor Go1 hardware training profile and an MJLab ONNX-to-NumPy
   policy handoff for the existing Go1 bridge and GameSir controls.
+- Added a Go1 hardware slope profile with flat, uphill, and downhill training
+  tiles and an 8° uphill playback course.
 - Added a GameSir input check that reports how long travel input stays active
   and what interrupts it, without starting the Go1 motor bridge. The browser
   shows all raw stick axes before filtering.

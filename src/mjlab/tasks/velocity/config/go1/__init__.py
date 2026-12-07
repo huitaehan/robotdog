@@ -7,8 +7,11 @@ from .env_cfgs import (
 )
 from .hardware import (
   GO1_HARDWARE_TASK,
+  GO1_SLOPE_HARDWARE_TASK,
   Go1HardwareOnPolicyRunner,
+  Go1SlopeHardwareOnPolicyRunner,
   unitree_go1_hardware_env_cfg,
+  unitree_go1_slope_hardware_env_cfg,
 )
 from .rl_cfg import unitree_go1_ppo_runner_cfg
 
@@ -36,4 +39,14 @@ register_mjlab_task(
   play_env_cfg=unitree_go1_hardware_env_cfg(play=True),
   rl_cfg=hardware_rl_cfg,
   runner_cls=Go1HardwareOnPolicyRunner,
+)
+
+# Keep both hardware profiles in the same experiment so slope runs can resume
+# from a selected flat checkpoint using the normal MJLab resume flags.
+register_mjlab_task(
+  task_id=GO1_SLOPE_HARDWARE_TASK,
+  env_cfg=unitree_go1_slope_hardware_env_cfg(),
+  play_env_cfg=unitree_go1_slope_hardware_env_cfg(play=True),
+  rl_cfg=hardware_rl_cfg,
+  runner_cls=Go1SlopeHardwareOnPolicyRunner,
 )

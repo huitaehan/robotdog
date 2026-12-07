@@ -8,7 +8,11 @@ import pytest
 
 from mjlab.asset_zoo.robots.unitree_go1 import go1_constants
 from mjlab.entity import Entity
-from mjlab.tasks.velocity.config.go1.hardware import unitree_go1_hardware_env_cfg
+from mjlab.tasks.velocity.config.go1.hardware import (
+  unitree_go1_hardware_env_cfg,
+  unitree_go1_slope_hardware_env_cfg,
+)
+from mjlab.terrains import HfPyramidSlopedTerrainCfg
 from mjlab.utils.string import resolve_expr
 
 
@@ -136,3 +140,25 @@ def test_go1_hardware_profile_matches_pi_stand_and_feedback() -> None:
     np.testing.assert_allclose(qpos[addresses], target, atol=1e-6)
   np.testing.assert_allclose(model.actuator_gainprm[:, 0], 20.0)
   np.testing.assert_allclose(model.actuator_biasprm[:, 2], -0.5)
+
+
+def test_go1_slope_profile_keeps_the_flat_checkpoint_interface() -> None:
+  flat = unitree_go1_hardware_env_cfg()
+  slope = unitree_go1_slope_hardware_env_cfg()
+  for group in ("actor", "critic"):
+    assert tuple(flat.observations[group].terms) == tuple(slope.observations[group].terms)
+  assert flat.actions["joint_pos"] == slope.actions["joint_pos"]
+
+  terrain = slope.scene.terrain
+  assert terrain is not None
+  assert terrain.terrain_generator is not None
+  tiles = terrain.terrain_generator.sub_terrains
+  assert set(tiles) == {"flat", "uphill", "downhill"}
+  uphill, downhill = tiles["uphill"], tiles["downhill"]
+  assert isinstance(uphill, HfPyramidSlopedTerrainCfg) and uphill.inverted
+  assert isinstance(downhill, HfPyramidSlopedTerrainCfg) and not downhill.inverted
+
+  play_terrain = unitree_go1_slope_hardware_env_cfg(play=True).scene.terrain
+  assert play_terrain is not None
+  assert play_terrain.terrain_generator is not None
+  assert tuple(play_terrain.terrain_generator.sub_terrains) == ("uphill",)

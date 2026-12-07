@@ -10,7 +10,10 @@ from tempfile import TemporaryDirectory
 import numpy as np
 from wtw_policy import load_layers, mlp
 
-TASK = "Mjlab-Velocity-Flat-Unitree-Go1-Hardware"
+HARDWARE_PROFILES = {
+  "Mjlab-Velocity-Flat-Unitree-Go1-Hardware",
+  "Mjlab-Velocity-Slope-Unitree-Go1-Hardware",
+}
 LAYERS = (45, 512, 256, 128, 12)
 OBSERVATIONS = (
   "base_ang_vel",
@@ -70,8 +73,10 @@ class MjlabGo1Policy:
     ):
       raise ValueError("Invalid actor normalization")
     self.policy_dt = float(meta["policy_dt"])
-    if meta["go1_hardware_profile"] != TASK or not np.isclose(self.policy_dt, 0.02):
-      raise ValueError(f"Expected the 50 Hz {TASK} profile")
+    if meta["go1_hardware_profile"] not in HARDWARE_PROFILES or not np.isclose(
+      self.policy_dt, 0.02
+    ):
+      raise ValueError("Expected a supported 50 Hz Go1 hardware profile")
     if (
       tuple(meta["observation_names"].split(",")) != OBSERVATIONS
       or meta["command_names"] != "twist"
