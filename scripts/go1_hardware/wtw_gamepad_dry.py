@@ -12,6 +12,7 @@ import go1_gamepad
 POWERED_FORWARD_LIMIT = 0.35
 POWERED_BACKWARD_LIMIT = 0.30
 POWERED_LATERAL_LIMIT = 0.30
+POWERED_YAW_LIMIT = 0.50
 INPUT_TIMEOUT_SECONDS = 0.25
 ZERO_VELOCITY = (0.0, 0.0, 0.0)
 
@@ -29,7 +30,8 @@ def with_stick_readout(page):
         b"await response.text();",
         rb'await response.text() + "\nLB: " + (button(4) ? "pressed" : "released")'
         b' + " | Stick forward: " + axes[0].toFixed(2)'
-        b' + " | Stick left: " + axes[1].toFixed(2);',
+        b' + " | Stick left: " + axes[1].toFixed(2)'
+        b' + " | Stick turn left: " + axes[2].toFixed(2);',
     )
 
 
@@ -51,7 +53,7 @@ class BrowserSteering(go1_gamepad.SteeringInput):
         result = super().update(packet, now)
         if self.powered:
             armed = result[0]
-            vx, vy = 0.0, 0.0
+            vx, vy, wz = ZERO_VELOCITY
             if armed and lb:
                 if abs(forward) >= abs(lateral):
                     limit = (
@@ -60,7 +62,8 @@ class BrowserSteering(go1_gamepad.SteeringInput):
                     vx = forward * limit
                 else:
                     vy = lateral * POWERED_LATERAL_LIMIT
-            result = (armed, vx, vy, 0.0)
+                wz = yaw * POWERED_YAW_LIMIT
+            result = (armed, vx, vy, wz)
         self.latest = SteeringSample(now, result[0], result[1:], lb, centered)
         if result[0] and neutral_a_edge:
             self.arm_count += 1
@@ -109,7 +112,7 @@ class GamepadSteering:
                 b"Wait for POLICY in the Pi terminal. Hold LB to steer,",
                 b"When Pi phase is READY, center the sticks, release LB, and press A "
                 b"once to start the stand. In POLICY, hold LB and use the left "
-                b"stick to move forward, backward, left, or right.",
+                b"stick to move and the right stick left or right to turn.",
             ).replace(
                 b"release LB to stop walking.", b"Release LB to pause.",
             ).replace(
@@ -233,17 +236,19 @@ class InputCheck(BrowserSteering):
         super().__init__(powered=True)
         self.motion_since = None
         self.peak = 0.0
+        self.peak_yaw = 0.0
 
     def update(self, packet, now):
         self.report_timeout(now)
         result = super().update(packet, now)
-        speed = max(abs(result[1]), abs(result[2]))
-        if speed > 0:
+        _, vx, vy, wz = result
+        if vx or vy or wz:
             if self.motion_since is None:
                 self.motion_since = now
-            self.peak = max(self.peak, speed)
+            self.peak = max(self.peak, abs(vx), abs(vy))
+            self.peak_yaw = max(self.peak_yaw, abs(wz))
         elif self.motion_since is not None:
-            focused, _, b, lb, forward, lateral, _ = packet
+            focused, _, b, lb, forward, lateral, yaw = packet
             if not focused:
                 reason = "browser lost focus or gamepad disconnected"
             elif b:
@@ -252,7 +257,8 @@ class InputCheck(BrowserSteering):
                 reason = "LB reported released"
             else:
                 reason = (
-                    f"stick returned to neutral (forward={forward:+.2f}, left={lateral:+.2f})"
+                    f"sticks returned to neutral (forward={forward:+.2f}, left={lateral:+.2f}, "
+                    f"turn={yaw:+.2f})"
                 )
             self.finish(now, reason)
         return result
@@ -267,12 +273,14 @@ class InputCheck(BrowserSteering):
         if self.motion_since is not None:
             duration = now - self.motion_since
             print(
-                f"Travel input held {duration:.2f} s, peak {self.peak:.3f} m/s. "
+                f"Input held {duration:.2f} s. Peak travel {self.peak:.3f} m/s, "
+                f"peak yaw {self.peak_yaw:.3f} rad/s. "
                 f"Ended because {reason}.",
                 flush=True,
             )
             self.motion_since = None
             self.peak = 0.0
+            self.peak_yaw = 0.0
 
 
 def main():
@@ -281,18 +289,18 @@ def main():
     page = (
         go1_gamepad.PAGE[:paragraph_start]
         + b"<p>Input check only. Click here, center the sticks, and press A to arm. "
-        b"Hold LB and move the left stick for five seconds, then release LB. "
+        b"Hold LB and try the left stick to move or the right stick to turn. "
         b"Read the Pi terminal to see what ended the command.</p>"
         b"<p>Raw axes show both sticks before filtering. Axes 0 and 1 are left X/Y, "
-        b"and axes 2 and 3 are right X/Y. The terminal reports travel requests.</p>"
+        b"and axes 2 and 3 are right X/Y. The terminal reports travel and turn requests.</p>"
         + go1_gamepad.PAGE[paragraph_end:]
     )
     go1_gamepad.PAGE = with_stick_readout(page).replace(
         b"await response.text()",
         b'(await response.text()).replace("Stand requested", "Armed")',
     ).replace(
-        b"axes[1].toFixed(2);",
-        rb'axes[1].toFixed(2) + "\nRaw axes: " + (pad ? '
+        b"axes[2].toFixed(2);",
+        rb'axes[2].toFixed(2) + "\nRaw axes: " + (pad ? '
         b'Array.from(pad.axes, (value, i) => `${i}=${value.toFixed(3)}`).join("  ") '
         b': "waiting for a standard gamepad");',
     )

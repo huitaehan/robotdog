@@ -176,20 +176,20 @@ policy_np.NumpyPolicy = use_wtw""",
             -POWERED_BACKWARD_LIMIT <= cmd[0] <= POWERED_FORWARD_LIMIT
             and abs(cmd[1]) <= POWERED_LATERAL_LIMIT
             and (cmd[0] == 0 or cmd[1] == 0)
-            and cmd[2] == 0
+            and abs(cmd[2]) <= POWERED_YAW_LIMIT
         ):""",
         )
         runner = replace_once(
             runner,
             "Powered stand requires a zero velocity command.",
-            "Powered GameSir trial requires a bounded single-axis translation command.",
+            "Powered GameSir steering requires bounded translation and yaw commands.",
         )
         runner = replace_once(
             runner,
             "from wtw_gamepad_dry import GamepadSteering",
             "from wtw_gamepad_dry import (\n"
             "        GamepadSteering, POWERED_BACKWARD_LIMIT, POWERED_FORWARD_LIMIT,\n"
-            "        POWERED_LATERAL_LIMIT,\n"
+            "        POWERED_LATERAL_LIMIT, POWERED_YAW_LIMIT,\n"
             "    )",
         )
         runner = replace_once(
@@ -382,7 +382,7 @@ def replace_confirmation(script, phrase):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true", help="offer the operator prompt for a powered stand")
-    parser.add_argument("--gamepad", action="store_true", help="enable continuous four-direction steering")
+    parser.add_argument("--gamepad", action="store_true", help="enable continuous steering and turning")
     args = parser.parse_args()
     directory = Path(__file__).resolve().parent
     original = directory / "run_floor_walk_test.sh"

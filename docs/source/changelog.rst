@@ -38,9 +38,10 @@ Changed
 ^^^^^^^
 
 - The Go1 Walk These Ways GameSir mode accepts continuous four-direction
-  steering. Hold LB to drive, release LB to pause, or press B to lie down and
-  end the session. The continuous mode saves the most recent 30,000 state
-  samples and keeps the existing feedback watchdogs.
+  steering and right-stick turning up to 0.50 rad/s. Hold LB to drive, release
+  LB to pause, or press B to lie down and end the session. The continuous mode
+  saves the most recent 30,000 state samples and keeps the existing feedback
+  watchdogs.
 - ``demo`` downloads its checkpoint and motion from a GitHub release instead of
   Google Cloud Storage.
 - Upgraded MuJoCo and MuJoCo Warp to 4.0.1. mjlab now depends on ``mujoco-core``
