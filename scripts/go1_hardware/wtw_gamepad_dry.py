@@ -259,11 +259,18 @@ def main():
         + b"<p>Input check only. Click here, center the sticks, and press A to arm. "
         b"Hold LB and push the left stick fully forward for five seconds, then release LB. "
         b"Read the Pi terminal to see what ended the command.</p>"
+        b"<p>Raw axes show both sticks before filtering. Axes 0 and 1 are left X/Y, "
+        b"and axes 2 and 3 are right X/Y. The terminal reports forward requests.</p>"
         + go1_gamepad.PAGE[paragraph_end:]
     )
     go1_gamepad.PAGE = with_stick_readout(page).replace(
         b"await response.text()",
         b'(await response.text()).replace("Stand requested", "Armed")',
+    ).replace(
+        b"axes[0].toFixed(2);",
+        rb'axes[0].toFixed(2) + "\nRaw axes: " + (pad ? '
+        b'Array.from(pad.axes, (value, i) => `${i}=${value.toFixed(3)}`).join("  ") '
+        b': "waiting for a standard gamepad");',
     )
     steering = InputCheck()
     with HTTPServer(("127.0.0.1", 8765), go1_gamepad.Handler) as server:
