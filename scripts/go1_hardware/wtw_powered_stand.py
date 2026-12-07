@@ -124,28 +124,46 @@ if [ "${#keepers[@]}" -gt 1 ]; then
 fi
 if [ "${#keepers[@]}" -eq 1 ]; then
   candidate="${keepers[0]}"
-  if ! grep -zEq '(^|/)keep_sport_alive\.sh$' "/proc/$candidate/cmdline"; then
-    echo "REFUSED: unable to identify Sport supervisor"
-    exit 2
+  status=$(ps -o stat= -p "$candidate") || exit 2
+  if [[ "$status" == Z* ]]; then
+    parent=$(awk '/^PPid:/ {print $2}' "/proc/$candidate/status") || exit 2
+    if [ "$(cat "/proc/$parent/comm" 2>/dev/null)" != "sudo" ] ||
+       ! grep -zEq '(^|/)keep_sport_alive\.sh$' "/proc/$parent/cmdline"; then
+      echo "REFUSED: unable to identify the exited supervisor's sudo parent"
+      exit 2
+    fi
+    KEEPER_DIR=$(readlink -f "/proc/$parent/cwd") || exit 2
+    [ -x "$KEEPER_DIR/keep_sport_alive.sh" ] || exit 2
+    if [[ "$(ps -o stat= -p "$parent")" == T* ]]; then
+      kill -CONT "$parent" || exit 2
+      echo "Resumed verified sudo parent so it can reap the exited Sport supervisor."
+    fi
+  else
+    if ! grep -zEq '(^|/)keep_sport_alive\.sh$' "/proc/$candidate/cmdline"; then
+      echo "REFUSED: unable to identify Sport supervisor"
+      exit 2
+    fi
+    if [[ "$status" == T* ]]; then
+      echo "REFUSED: Sport supervisor already paused"
+      exit 2
+    fi
+    KEEPER_START=$(awk '{print $22}' "/proc/$candidate/stat") || exit 2
+    KEEPER="$candidate"
+    KEEPER_DIR=$(readlink -f "/proc/$candidate/cwd") || exit 2
+    [ -x "$KEEPER_DIR/keep_sport_alive.sh" ] || exit 2
+    keeper_matches && kill -TERM "$KEEPER" || exit 2
   fi
-  if [[ "$(ps -o stat= -p "$candidate")" == *T* ]]; then
-    echo "REFUSED: Sport supervisor already paused"
-    exit 2
-  fi
-  KEEPER_START=$(awk '{print $22}' "/proc/$candidate/stat") || exit 2
-  KEEPER="$candidate"
-  KEEPER_DIR=$(readlink -f "/proc/$candidate/cwd") || exit 2
-  [ -x "$KEEPER_DIR/keep_sport_alive.sh" ] || exit 2
-  keeper_matches && kill -TERM "$KEEPER" || exit 2
-  for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    if ! keeper_matches; then break; fi
+
+  for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    if ! pgrep -x keep_sport_aliv >/dev/null; then break; fi
     sleep 0.2
   done
   if pgrep -x keep_sport_aliv >/dev/null; then
-    echo "REFUSED: Sport supervisor did not exit"
+    echo "REFUSED: Sport supervisor still present"
+    ps -C keep_sport_aliv -o pid=,ppid=,stat=,args=
     exit 2
   fi
-  echo "Stopped Sport supervisor (PID $KEEPER)."
+  echo "Sport supervisor has exited."
 fi
 
 if pgrep -x Legged_sport >/dev/null; then
