@@ -15,7 +15,8 @@ from wtw_dry_run import RUNNER
 class ReadyPrompt:
     """Keep the manual go prompt visible while the runner waits in READY."""
 
-    def __init__(self, stream):
+    def __init__(self, stream, use_gamepad=False):
+        self.use_gamepad = use_gamepad
         self.stream = stream
         self.pending = ""
         self.phase = None
@@ -31,13 +32,20 @@ class ReadyPrompt:
             if self.phase == "READY" and line.startswith("  q ") and "problems:" not in line:
                 now = time.monotonic()
                 if now - self.last_prompt >= 5:
-                    self.stream.write("READY: Type go and press Enter in this Pi window.\n")
+                    self.stream.write(self.ready_instruction() + "\n")
                     self.last_prompt = now
             else:
-                self.stream.write(line + "\n")
                 if "preflight OK" in line:
+                    if self.use_gamepad:
+                        line = "Preflight OK. " + self.ready_instruction()
                     self.last_prompt = time.monotonic()
+                self.stream.write(line + "\n")
         return len(value)
+
+    def ready_instruction(self):
+        if self.use_gamepad:
+            return "READY: In the Windows browser, center the sticks, release LB, and press A."
+        return "READY: Type go and press Enter in this Pi window."
 
     def flush(self):
         self.stream.flush()
@@ -119,6 +127,9 @@ policy_np.NumpyPolicy = use_wtw""",
             "",
         )
 
+        runner = replace_once(
+            runner, "ReadyPrompt(original_stdout)", "ReadyPrompt(original_stdout, use_gamepad=True)",
+        )
     runner_command = " ".join(
         shlex.quote(part)
         for part in (sys.executable, "-u", "-c", runner, str(directory), "gamepad" if gamepad else "scripted")

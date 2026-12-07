@@ -12,14 +12,22 @@ class BrowserSteering(go1_gamepad.SteeringInput):
         super().__init__()
         self.powered = powered
         self.latest = (0.0, False, (0.0, 0.0, 0.0))
+        self.arm_count = 0
 
     def update(self, packet, now):
         was_armed = self.latest[1]
+        focused, a, b, lb, forward, lateral, yaw = packet
+        neutral_a_edge = (
+            focused and a and not b and not lb and not self.previous_a
+            and (forward, lateral, yaw) == (0, 0, 0)
+        )
         result = super().update(packet, now)
         if self.powered:
             armed, forward, _, _ = result
             result = (armed, min(0.12, max(0.0, forward)), 0.0, 0.0)
         self.latest = (now, result[0], result[1:])
+        if result[0] and neutral_a_edge:
+            self.arm_count += 1
         if self.powered and result[0] != was_armed:
             if result[0]:
                 print("GameSir armed. Keep the browser focused.", flush=True)
@@ -59,8 +67,8 @@ class GamepadSteering:
         if self.powered:
             go1_gamepad.PAGE = go1_gamepad.PAGE.replace(
                 b"Wait for POLICY in the Pi terminal.",
-                b"After typing go on the Pi, return here and press A to re-arm. "
-                b"Keep LB released and sticks centered until the Pi reaches POLICY.",
+                b"When Pi phase is READY, center the sticks, release LB, and press A "
+                b"once to start the stand. Keep LB released until POLICY.",
             )
 
         def steerable_trial(*args, **kwargs):
@@ -68,13 +76,11 @@ class GamepadSteering:
             step = trial.fsm.step
 
             ready = not self.powered
-            policy_phase = None
+            if self.powered:
+                self.use_browser_start(trial)
 
             def steering_step(*state, **extra):
-                nonlocal ready, policy_phase
-                if self.powered and trial.phase != policy_phase:
-                    policy_phase = trial.phase
-                    self.server.steering_phase = policy_phase
+                nonlocal ready
                 if trial.phase == "POLICY":
                     velocity = self.input.velocity()
                     if not any(velocity):
@@ -97,6 +103,35 @@ class GamepadSteering:
         self.thread.start()
         mode = "Powered test" if self.powered else "Dry-run"
         print(f"{mode} GameSir page ready on Pi port 8765.", flush=True)
+
+    def use_browser_start(self, trial):
+        step = trial.step
+        operator = trial.operator
+        ready_arm_count = self.input.arm_count
+        self.server.steering_phase = trial.phase
+
+        def terminal_operator(command):
+            if command == "go":
+                print("Use A in the focused GameSir browser when it shows READY.", flush=True)
+            else:
+                operator(command)
+
+        def browser_step(*args, **kwargs):
+            nonlocal ready_arm_count
+            if trial.phase == "READY" and self.input.arm_count > ready_arm_count:
+                ready_arm_count = self.input.arm_count
+                timestamp, armed, velocity = self.input.latest
+                if armed and not any(velocity) and time.monotonic() - timestamp < 0.25:
+                    print("GameSir A accepted: starting powered stand.", flush=True)
+                    operator("go")
+            result = step(*args, **kwargs)
+            if trial.phase != self.server.steering_phase:
+                ready_arm_count = self.input.arm_count
+                self.server.steering_phase = trial.phase
+            return result
+
+        trial.operator = terminal_operator
+        trial.step = browser_step
 
     def wait_for_arm(self):
         deadline = time.monotonic() + 120
