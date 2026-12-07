@@ -8,6 +8,8 @@ import go1_gamepad
 
 POWERED_FORWARD_LIMIT = 0.20
 POWERED_FORWARD_SECONDS = 2.5
+POWERED_START_SECONDS = 8.0
+POWERED_POLICY_SECONDS = POWERED_START_SECONDS + POWERED_FORWARD_SECONDS + 0.5
 
 
 class BrowserSteering(go1_gamepad.SteeringInput):
@@ -52,6 +54,7 @@ class GamepadSteering:
         self.input = BrowserSteering(powered)
         self.saw_motion = False
         self.saw_zero = False
+        self.forward_start_deadline = None
         self.forward_deadline = None
         self.forward_window_expired = False
         self.server = HTTPServer(("127.0.0.1", 8765), go1_gamepad.Handler)
@@ -76,6 +79,14 @@ class GamepadSteering:
                 b"When Pi phase is READY, center the sticks, release LB, and press A "
                 b"once to start the stand. In POLICY, hold LB and push the left "
                 b"stick forward,",
+            ).replace(
+                b"release LB to stop walking.",
+                b"release LB to stop walking. If you held LB before POLICY, "
+                b"release and press it again.",
+            ).replace(
+                b"await response.text();",
+                rb'await response.text() + "\nLB: " + (button(4) ? "pressed" : "released")'
+                b' + " | Left stick forward: " + axes[0].toFixed(2);',
             )
 
         def steerable_trial(*args, **kwargs):
@@ -114,14 +125,28 @@ class GamepadSteering:
         print(f"{mode} GameSir page ready on Pi port 8765.", flush=True)
 
     def limit_forward_window(self, velocity, now):
-        if self.forward_deadline is None and velocity[0] > 0:
-            self.forward_deadline = now + POWERED_FORWARD_SECONDS
-        if self.forward_deadline is not None and now >= self.forward_deadline:
+        if self.forward_start_deadline is None:
+            self.forward_start_deadline = now + POWERED_START_SECONDS
+            print(
+                f"GameSir steering ready. You have {POWERED_START_SECONDS:g} seconds "
+                "to hold LB and push the left stick forward.",
+                flush=True,
+            )
+        deadline = self.forward_deadline or self.forward_start_deadline
+        if now >= deadline:
             if not self.forward_window_expired:
                 self.forward_window_expired = True
                 self.server.steering_label = "WALK THESE WAYS | Forward window ended | "
-                print("GameSir forward window ended. Requested velocity is zero.", flush=True)
+                if self.forward_deadline is None:
+                    print("GameSir timed out waiting for a forward command.", flush=True)
+                else:
+                    print(
+                        "GameSir forward window ended. Requested velocity is zero.",
+                        flush=True,
+                    )
             return (0.0, 0.0, 0.0)
+        if self.forward_deadline is None and velocity[0] > 0:
+            self.forward_deadline = now + POWERED_FORWARD_SECONDS
         return velocity
 
     def use_browser_start(self, trial):

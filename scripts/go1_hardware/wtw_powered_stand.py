@@ -105,6 +105,11 @@ policy_np.NumpyPolicy = use_wtw""",
     if gamepad:
         runner = replace_once(
             runner,
+            "commands=(((0.0, 0.0, 0.0), 3.0),))",
+            "commands=(((0.0, 0.0, 0.0), POWERED_POLICY_SECONDS),))",
+        )
+        runner = replace_once(
+            runner,
             'if np.any(np.asarray(cmd) != 0):',
             'if not (0.0 <= cmd[0] <= POWERED_FORWARD_LIMIT and cmd[1] == cmd[2] == 0):',
         )
@@ -116,7 +121,9 @@ policy_np.NumpyPolicy = use_wtw""",
         runner = replace_once(
             runner,
             "from wtw_gamepad_dry import GamepadSteering",
-            "from wtw_gamepad_dry import GamepadSteering, POWERED_FORWARD_LIMIT",
+            "from wtw_gamepad_dry import (\n"
+            "        GamepadSteering, POWERED_FORWARD_LIMIT, POWERED_POLICY_SECONDS,\n"
+            "    )",
         )
         runner = replace_once(
             runner, "gamepad = GamepadSteering()", "gamepad = GamepadSteering(powered=True)",
