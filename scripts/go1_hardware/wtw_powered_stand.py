@@ -2,12 +2,45 @@
 
 import argparse
 import os
+import re
 from pathlib import Path
 import shlex
 import subprocess
 import sys
+import time
 
 from wtw_dry_run import RUNNER
+
+
+class ReadyPrompt:
+    """Keep the manual go prompt visible while the runner waits in READY."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.pending = ""
+        self.phase = None
+        self.last_prompt = 0.0
+
+    def write(self, value):
+        self.pending += value
+        while "\n" in self.pending:
+            line, self.pending = self.pending.split("\n", 1)
+            phase = re.match(r"^\[\s*[\d.]+\] phase (\w+)\s+FSM ", line)
+            if phase:
+                self.phase = phase.group(1)
+            if self.phase == "READY" and line.startswith("  q ") and "problems:" not in line:
+                now = time.monotonic()
+                if now - self.last_prompt >= 5:
+                    self.stream.write("READY: Type go and press Enter in this Pi window.\n")
+                    self.last_prompt = now
+            else:
+                self.stream.write(line + "\n")
+                if "preflight OK" in line:
+                    self.last_prompt = time.monotonic()
+        return len(value)
+
+    def flush(self):
+        self.stream.flush()
 
 
 def replace_once(source, before, after):
@@ -45,6 +78,21 @@ def zero_velocity_stand(policy, pose):
 
 runner_core.FloorStandTest = zero_velocity_stand
 policy_np.NumpyPolicy = use_wtw""",
+    )
+    runner = replace_once(
+        runner,
+        '    runpy.run_path("runner.py", run_name="__main__")',
+        """    from wtw_powered_stand import ReadyPrompt
+    original_stdout = sys.stdout
+    prompt = ReadyPrompt(original_stdout)
+    sys.stdout = prompt
+    try:
+        runpy.run_path("runner.py", run_name="__main__")
+    finally:
+        sys.stdout = original_stdout
+    if prompt.phase != "DONE":
+        raise SystemExit(f"Powered stand incomplete. Last phase: {prompt.phase}.")
+""".rstrip(),
     )
     runner_command = " ".join(
         shlex.quote(part)
