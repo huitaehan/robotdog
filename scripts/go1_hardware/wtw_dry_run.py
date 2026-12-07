@@ -17,6 +17,7 @@ RUNNER = """
 import json
 import runpy
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -26,7 +27,20 @@ sys.path.insert(0, sys.argv[1])
 from deploy import policy_np
 from wtw_policy import WalkTheseWaysPolicy
 
-policy = WalkTheseWaysPolicy("wtw_stock.npz")
+class TimedPolicy(WalkTheseWaysPolicy):
+    def __init__(self, weights):
+        super().__init__(weights)
+        self.starts = []
+        self.latency_ms = []
+
+    def act(self, obs):
+        start = time.monotonic()
+        result = super().act(obs)
+        self.starts.append(start)
+        self.latency_ms.append((time.monotonic() - start) * 1000)
+        return result
+
+policy = TimedPolicy("wtw_stock.npz")
 meta = json.loads(Path("policy_meta.json").read_text())
 stand = np.asarray(meta["default_joint_pos_isaac"])[meta["sdk_to_isaac"]]
 np.testing.assert_allclose(stand, policy.q0_sdk, atol=1e-6)
@@ -39,7 +53,17 @@ def use_wtw(weights, meta_path):
 
 policy_np.NumpyPolicy = use_wtw
 sys.argv = ["runner.py", "--test", "floor_walk", "--weights", "wtw_stock.npz"]
-runpy.run_path("runner.py", run_name="__main__")
+try:
+    runpy.run_path("runner.py", run_name="__main__")
+finally:
+    gaps = np.diff(policy.starts) * 1000
+    for label, samples in (
+        ("Actual policy call intervals", gaps),
+        ("Actual policy inference", policy.latency_ms),
+    ):
+        if len(samples):
+            p50, p99 = np.percentile(samples, [50, 99])
+            print(f"{label} ms: p50={p50:.2f}, p99={p99:.2f}, max={max(samples):.2f}")
 """
 
 
@@ -148,6 +172,7 @@ def run_trial(bridge, env):
         stderr=subprocess.STDOUT, text=True,
     )
     sent_go = False
+    sent_quit = False
     phases = []
     archive = None
     try:
@@ -155,7 +180,14 @@ def run_trial(bridge, env):
             print(line, end="", flush=True)
             match = re.match(r"^\[\s*[\d.]+\] phase (\w+)\s+FSM ", line)
             if match:
-                phases.append(match.group(1))
+                phase = match.group(1)
+                phases.append(phase)
+                if phase == "DONE" and not sent_quit:
+                    # The runner accepts q after folding. Avoid waiting in
+                    # the terminal phase while still monitoring telemetry.
+                    runner.stdin.write("q\n")
+                    runner.stdin.flush()
+                    sent_quit = True
             if line.startswith("wrote "):
                 archive = line[len("wrote "):].strip()
             if "preflight OK" in line and not sent_go and bridge.poll() is None:
