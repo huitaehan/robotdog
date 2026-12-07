@@ -76,7 +76,9 @@ finally:
     ):
         if len(samples):
             p50, p99 = np.percentile(samples, [50, 99])
-            print(f"{label} ms: p50={p50:.2f}, p99={p99:.2f}, max={max(samples):.2f}")
+            over_budget = np.count_nonzero(np.asarray(samples) > 20)
+            print(f"{label} ms: p50={p50:.2f}, p99={p99:.2f}, "
+                  f"max={max(samples):.2f}, over 20 ms={over_budget}/{len(samples)}")
 """
 
 
@@ -108,10 +110,12 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="go1-wtw-build-") as build:
         executable = build_dry_bridge(Path(build), Path(sdk).parent, env)
-        result, sent_go, phases, archive = run_simulation(executable, env, args.gamepad)
+        result, sent_go, phases, archive, timings = run_simulation(executable, env, args.gamepad)
 
     if archive:
         report_timing(Path(archive))
+    for timing in timings:
+        print(timing)
     if result != 0 or not sent_go:
         raise SystemExit(f"Dry run incomplete. Runner exit={result}, sent go={sent_go}.")
     if "ABORTED" in phases or "DONE" not in phases:
@@ -219,8 +223,12 @@ def run_trial(bridge, runner, gamepad):
     sent_quit = False
     phases = []
     archive = None
+    timings = []
     steering_checked = False
     for line in runner.stdout:
+        if line.startswith("Actual policy "):
+            timings.append(line.strip())
+            continue
         print(line, end="", flush=True)
         match = re.match(r"^\[\s*[\d.]+\] phase (\w+)\s+FSM ", line)
         if match:
@@ -244,7 +252,7 @@ def run_trial(bridge, runner, gamepad):
     if status == 0 and gamepad and not steering_checked:
         status = 1
         print("GameSir check incomplete: forward/turn input followed by zero was not observed.")
-    return status, sent_go, phases, archive
+    return status, sent_go, phases, archive, timings
 
 
 if __name__ == "__main__":
