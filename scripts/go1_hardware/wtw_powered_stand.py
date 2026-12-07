@@ -164,11 +164,11 @@ policy_np.NumpyPolicy = use_wtw""",
     script = replace_once(
         script,
         'echo "The robot will STAND UP, the learned POLICY stands 3 s, WALKS FORWARD at most 1 m (0.35 m/s, 2.8 s), stands 3 s,"',
-        ('echo "The robot will STAND UP and run a short Walk These Ways travel trial."'
+        ('echo "The robot will STAND UP for up to three short Walk These Ways moves."'
          if gamepad else 'echo "The robot will STAND UP and run Walk These Ways briefly with zero requested velocity."'),
     )
     if gamepad:
-        script = script.replace("2 m clear IN FRONT, 1 m clear elsewhere", "2 m clear on all sides")
+        script = script.replace("2 m clear IN FRONT, 1 m clear elsewhere", "3 m clear on all sides")
     script = replace_once(
         script,
         'echo "runner finished"',
@@ -317,7 +317,7 @@ def replace_confirmation(script, phrase):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true", help="offer the operator prompt for a powered stand")
-    parser.add_argument("--gamepad", action="store_true", help="enable short four-direction travel")
+    parser.add_argument("--gamepad", action="store_true", help="enable up to three four-direction moves")
     args = parser.parse_args()
     directory = Path(__file__).resolve().parent
     original = directory / "run_floor_walk_test.sh"

@@ -40,8 +40,9 @@ Changed
 - The Go1 Walk These Ways GameSir trial gives the operator eight seconds to start
   steering. The left stick requests forward, backward, or sideways travel along
   its dominant axis. Full stick requests 0.35 m/s forward or 0.30 m/s backward or
-  sideways. All directions share two seconds of motion requests within four
-  seconds of the first request.
+  sideways. A stand accepts up to three moves, with two seconds of motion
+  requests per move and four seconds to start the next one. Center the sticks
+  and release LB before starting each move. Steering ends after 20 seconds.
 - ``demo`` downloads its checkpoint and motion from a GitHub release instead of
   Google Cloud Storage.
 - Upgraded MuJoCo and MuJoCo Warp to 4.0.1. mjlab now depends on ``mujoco-core``
