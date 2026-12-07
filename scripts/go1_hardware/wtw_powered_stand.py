@@ -83,14 +83,22 @@ def add_sport_handoff(script):
     # Install cleanup before touching either controller. The earlier operator prompt
     # and process checks still run before this block.
     handoff = r'''BR=""
-KEEPER=""
-KEEPER_START=""
 KEEPER_DIR=""
 PAUSED_CONTROLLERS=0
 
-keeper_matches() {
-  [ -n "$KEEPER" ] &&
-    [ "$(awk '{print $22}' "/proc/$KEEPER/stat" 2>/dev/null)" = "$KEEPER_START" ]
+sport_keeper_running() {
+  ps -C keep_sport_aliv -o stat= | awk '$1 !~ /^[ZX]/ { live=1 } END { exit !live }'
+}
+
+remember_keeper_dir() {
+  local directory
+  directory=$(readlink -f "/proc/$1/cwd") || return 1
+  [ -x "$directory/keep_sport_alive.sh" ] || return 1
+  if [ -n "$KEEPER_DIR" ] && [ "$KEEPER_DIR" != "$directory" ]; then
+    echo "REFUSED: Sport supervisors use different installations"
+    return 1
+  fi
+  KEEPER_DIR="$directory"
 }
 
 cleanup() {
@@ -106,7 +114,7 @@ cleanup() {
   if [ "$PAUSED_CONTROLLERS" -eq 1 ]; then
     python3 /home/pi/go1-deploy/resume_controllers.py
   fi
-  if [ -n "$KEEPER_DIR" ] && ! pgrep -x keep_sport_aliv >/dev/null; then
+  if [ -n "$KEEPER_DIR" ] && ! sport_keeper_running; then
     keeper_log=$(mktemp /tmp/go1-sport-supervisor.XXXXXX.log) || return
     (cd "$KEEPER_DIR" && exec nohup ./keep_sport_alive.sh) </dev/null >>"$keeper_log" 2>&1 &
     echo "Restarted Sport supervisor after bridge exit (log $keeper_log)."
@@ -118,53 +126,56 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 mapfile -t keepers < <(pgrep -x keep_sport_aliv)
-if [ "${#keepers[@]}" -gt 1 ]; then
-  echo "REFUSED: multiple Sport supervisors found"
-  exit 2
-fi
-if [ "${#keepers[@]}" -eq 1 ]; then
-  candidate="${keepers[0]}"
-  status=$(ps -o stat= -p "$candidate") || exit 2
-  if [[ "$status" == Z* ]]; then
-    parent=$(awk '/^PPid:/ {print $2}' "/proc/$candidate/status") || exit 2
-    if [ "$(cat "/proc/$parent/comm" 2>/dev/null)" != "sudo" ] ||
-       ! grep -zEq '(^|/)keep_sport_alive\.sh$' "/proc/$parent/cmdline"; then
-      echo "REFUSED: unable to identify the exited supervisor's sudo parent"
-      exit 2
+live_keepers=()
+for candidate in "${keepers[@]}"; do
+  status=$(ps -o stat= -p "$candidate") || continue
+  if [[ "$status" == Z* || "$status" == X* ]]; then
+    echo "Exited Sport supervisor: PID $candidate ($status)."
+    parent=$(awk '/^PPid:/ {print $2}' "/proc/$candidate/status" 2>/dev/null)
+    if [ -n "$parent" ] &&
+       [ "$(cat "/proc/$parent/comm" 2>/dev/null)" = "sudo" ] &&
+       grep -zEq '(^|/)keep_sport_alive\.sh$' "/proc/$parent/cmdline"; then
+      if ! remember_keeper_dir "$parent"; then
+        echo "REFUSED: cannot recover the Sport supervisor directory"
+        exit 2
+      fi
+      if [[ "$(ps -o stat= -p "$parent")" == T* ]]; then
+        kill -CONT "$parent" || exit 2
+        echo "Resumed verified sudo parent to reap PID $candidate."
+      fi
     fi
-    KEEPER_DIR=$(readlink -f "/proc/$parent/cwd") || exit 2
-    [ -x "$KEEPER_DIR/keep_sport_alive.sh" ] || exit 2
-    if [[ "$(ps -o stat= -p "$parent")" == T* ]]; then
-      kill -CONT "$parent" || exit 2
-      echo "Resumed verified sudo parent so it can reap the exited Sport supervisor."
-    fi
-  else
-    if ! grep -zEq '(^|/)keep_sport_alive\.sh$' "/proc/$candidate/cmdline"; then
-      echo "REFUSED: unable to identify Sport supervisor"
-      exit 2
-    fi
-    if [[ "$status" == T* ]]; then
-      echo "REFUSED: Sport supervisor already paused"
-      exit 2
-    fi
-    KEEPER_START=$(awk '{print $22}' "/proc/$candidate/stat") || exit 2
-    KEEPER="$candidate"
-    KEEPER_DIR=$(readlink -f "/proc/$candidate/cwd") || exit 2
-    [ -x "$KEEPER_DIR/keep_sport_alive.sh" ] || exit 2
-    keeper_matches && kill -TERM "$KEEPER" || exit 2
+    continue
   fi
 
-  for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-    if ! pgrep -x keep_sport_aliv >/dev/null; then break; fi
-    sleep 0.2
-  done
-  if pgrep -x keep_sport_aliv >/dev/null; then
-    echo "REFUSED: Sport supervisor still present"
-    ps -C keep_sport_aliv -o pid=,ppid=,stat=,args=
+  if ! grep -zEq '(^|/)keep_sport_alive\.sh$' "/proc/$candidate/cmdline" ||
+     ! remember_keeper_dir "$candidate"; then
+    echo "REFUSED: unable to verify live Sport supervisor PID $candidate"
     exit 2
   fi
-  echo "Sport supervisor has exited."
+  if [[ "$status" == T* ]]; then
+    echo "REFUSED: live Sport supervisor PID $candidate is already stopped"
+    exit 2
+  fi
+  echo "Live Sport supervisor: PID $candidate ($status)."
+  live_keepers+=("$candidate")
+done
+
+for candidate in "${live_keepers[@]}"; do
+  # Check the command again before signaling a PID from the earlier snapshot.
+  if grep -zEq '(^|/)keep_sport_alive\.sh$' "/proc/$candidate/cmdline"; then
+    kill -TERM "$candidate" || exit 2
+  fi
+done
+for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  if ! sport_keeper_running; then break; fi
+  sleep 0.2
+done
+if sport_keeper_running; then
+  echo "REFUSED: a live Sport supervisor is still present"
+  ps -C keep_sport_aliv -o pid=,ppid=,stat=,args=
+  exit 2
 fi
+echo "No live Sport supervisor remains."
 
 if pgrep -x Legged_sport >/dev/null; then
   echo "Stopping Legged_sport."
