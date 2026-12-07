@@ -12,13 +12,6 @@ import go1_gamepad
 POWERED_FORWARD_LIMIT = 0.35
 POWERED_BACKWARD_LIMIT = 0.30
 POWERED_LATERAL_LIMIT = 0.30
-POWERED_MOVE_SECONDS = 2.0
-POWERED_MOVE_COUNT = 3
-POWERED_TRAVEL_WINDOW_SECONDS = 4.0
-POWERED_START_SECONDS = 8.0
-POWERED_RESTART_SECONDS = 4.0
-POWERED_SESSION_SECONDS = 20.0
-POWERED_POLICY_SECONDS = POWERED_SESSION_SECONDS + 0.5
 INPUT_TIMEOUT_SECONDS = 0.25
 ZERO_VELOCITY = (0.0, 0.0, 0.0)
 
@@ -46,6 +39,7 @@ class BrowserSteering(go1_gamepad.SteeringInput):
         self.powered = powered
         self.latest = SteeringSample(0.0, False, ZERO_VELOCITY, False, True)
         self.arm_count = 0
+        self.stop_count = 0
 
     def update(self, packet, now):
         was_armed = self.latest.armed
@@ -70,6 +64,8 @@ class BrowserSteering(go1_gamepad.SteeringInput):
         self.latest = SteeringSample(now, result[0], result[1:], lb, centered)
         if result[0] and neutral_a_edge:
             self.arm_count += 1
+        if focused and b:
+            self.stop_count += 1
         if self.powered and result[0] != was_armed:
             if result[0]:
                 print("GameSir armed. Keep the browser focused.", flush=True)
@@ -90,15 +86,8 @@ class GamepadSteering:
         self.input = BrowserSteering(powered)
         self.saw_motion = False
         self.saw_zero = False
-        self.session_deadline = None
         self.session_finished = False
-        self.travel_start_deadline = None
-        self.travel_deadline = None
-        self.moves_started = 0
         self.neutral_seen = False
-        self.last_motion_tick = None
-        self.move_seconds = 0.0
-        self.move_peak_speed = 0.0
         self.server = HTTPServer(("127.0.0.1", 8765), go1_gamepad.Handler)
         self.server.steering = self.input
         self.server.transport = None
@@ -122,9 +111,9 @@ class GamepadSteering:
                 b"once to start the stand. In POLICY, hold LB and use the left "
                 b"stick to move forward, backward, left, or right.",
             ).replace(
-                b"release LB to stop walking.",
-                b"Release LB to stop. Before each move, center the sticks and release "
-                b"LB, then hold LB and move the left stick again.",
+                b"release LB to stop walking.", b"Release LB to pause.",
+            ).replace(
+                b"B disarms.", b"Press B to end the session and lie down.",
             )
             go1_gamepad.PAGE = with_stick_readout(go1_gamepad.PAGE)
 
@@ -138,7 +127,7 @@ class GamepadSteering:
             def steering_step(*state, **extra):
                 if trial.phase == "POLICY":
                     if self.powered:
-                        velocity = self.limit_travel_window(time.monotonic())
+                        velocity = self.travel_velocity(time.monotonic())
                     else:
                         velocity = self.input.velocity()
                     trial.fsm.set_cmd(velocity)
@@ -158,82 +147,19 @@ class GamepadSteering:
         mode = "Powered test" if self.powered else "Dry-run"
         print(f"{mode} GameSir page ready on Pi port 8765.", flush=True)
 
-    def limit_travel_window(self, now):
+    def travel_velocity(self, now):
         if self.session_finished:
             return ZERO_VELOCITY
-        if self.session_deadline is None:
-            self.session_deadline = now + POWERED_SESSION_SECONDS
-            self.travel_start_deadline = now + POWERED_START_SECONDS
+        sample = self.input.latest
+        if not sample.armed or now - sample.timestamp >= INPUT_TIMEOUT_SECONDS:
+            self.neutral_seen = False
+        elif sample.centered and not sample.lb and not self.neutral_seen:
+            self.neutral_seen = True
             print(
-                f"GameSir steering ready. Up to {POWERED_MOVE_COUNT} moves in this stand. "
-                f"Center the sticks and release LB, then start within {POWERED_START_SECONDS:g} s.",
+                "GameSir ready. Hold LB to drive. Release LB to pause. B ends the session.",
                 flush=True,
             )
-        # Charge the preceding interval only when we applied a motion request.
-        if self.last_motion_tick is not None:
-            self.move_seconds += now - self.last_motion_tick
-            self.last_motion_tick = None
-
-        sample = self.input.latest
-        armed = sample.armed and now - sample.timestamp < INPUT_TIMEOUT_SECONDS
-        neutral = armed and not sample.lb and sample.centered
-        if self.travel_deadline is not None:
-            if (
-                now >= min(self.travel_deadline, self.session_deadline)
-                or self.move_seconds >= POWERED_MOVE_SECONDS
-                or not (armed and sample.lb)
-            ):
-                self.finish_move(now, neutral)
-                return ZERO_VELOCITY
-        else:
-            if now >= min(self.travel_start_deadline, self.session_deadline):
-                self.finish_session()
-                return ZERO_VELOCITY
-            if not armed:
-                self.neutral_seen = False
-            elif neutral and not self.neutral_seen:
-                self.neutral_seen = True
-                self.server.steering_label = (
-                    f"WALK THESE WAYS | Move {self.moves_started + 1}/{POWERED_MOVE_COUNT} ready | "
-                )
-            if not self.neutral_seen or not any(sample.velocity):
-                return ZERO_VELOCITY
-            self.moves_started += 1
-            self.travel_deadline = now + POWERED_TRAVEL_WINDOW_SECONDS
-            self.server.steering_label = (
-                f"WALK THESE WAYS | Move {self.moves_started}/{POWERED_MOVE_COUNT} active | "
-            )
-            print(f"GameSir move {self.moves_started}/{POWERED_MOVE_COUNT} started.", flush=True)
-
-        if any(sample.velocity):
-            self.last_motion_tick = now
-            vx, vy, _ = sample.velocity
-            self.move_peak_speed = max(self.move_peak_speed, abs(vx), abs(vy))
-        return sample.velocity
-
-    def finish_move(self, now, neutral):
-        print(
-            f"GameSir move {self.moves_started}/{POWERED_MOVE_COUNT} ended. "
-            f"Motion requested for {self.move_seconds:.2f} s, peak {self.move_peak_speed:.3f} m/s.",
-            flush=True,
-        )
-        self.travel_deadline = None
-        self.move_seconds = 0.0
-        self.move_peak_speed = 0.0
-        if self.moves_started >= POWERED_MOVE_COUNT or now >= self.session_deadline:
-            self.finish_session()
-            return
-        self.travel_start_deadline = now + POWERED_RESTART_SECONDS
-        self.neutral_seen = neutral
-        self.server.steering_label = (
-            "WALK THESE WAYS | Next move ready | " if neutral
-            else "WALK THESE WAYS | Release LB and center the sticks | "
-        )
-        print(
-            "For another move, release LB and center the sticks, then start within "
-            f"{POWERED_RESTART_SECONDS:g} s.",
-            flush=True,
-        )
+        return sample.velocity if self.neutral_seen else ZERO_VELOCITY
 
     def finish_session(self):
         self.session_finished = True
@@ -244,22 +170,20 @@ class GamepadSteering:
         step = trial.step
         operator = trial.operator
         ready_arm_count = self.input.arm_count
-        requested_lie = False
+        stop_count_at_start = self.input.stop_count
         self.server.steering_phase = trial.phase
 
         def terminal_operator(command):
-            nonlocal requested_lie
             if command == "go":
                 print("Use A in the focused GameSir browser when it shows READY.", flush=True)
                 return
-            if command == "lie" and trial.phase == "POLICY":
-                requested_lie = True
-                if not self.session_finished:
-                    self.finish_session()
+            if command in ("lie", "damp") and not self.session_finished:
+                self.finish_session()
+                trial.fsm.set_cmd(ZERO_VELOCITY)
             operator(command)
 
         def browser_step(*args, **kwargs):
-            nonlocal ready_arm_count, requested_lie
+            nonlocal ready_arm_count, stop_count_at_start
             if trial.phase == "READY" and self.input.arm_count > ready_arm_count:
                 ready_arm_count = self.input.arm_count
                 sample = self.input.latest
@@ -268,10 +192,13 @@ class GamepadSteering:
                     and time.monotonic() - sample.timestamp < INPUT_TIMEOUT_SECONDS
                 ):
                     print("GameSir A accepted: starting powered stand.", flush=True)
+                    stop_count_at_start = self.input.stop_count
                     operator("go")
-            if trial.phase == "POLICY" and self.session_finished and not requested_lie:
-                requested_lie = True
-                operator("lie")
+            if (
+                trial.phase in ("STANDING", "HOLDING", "POLICY")
+                and not self.session_finished and self.input.stop_count > stop_count_at_start
+            ):
+                terminal_operator("lie")
             result = step(*args, **kwargs)
             if trial.phase != self.server.steering_phase:
                 ready_arm_count = self.input.arm_count

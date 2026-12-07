@@ -1,4 +1,4 @@
-"""Run a powered stand or short GameSir trial through the Pi bridge."""
+"""Run a powered stand or continuous GameSir steering through the Pi bridge."""
 
 import argparse
 import os
@@ -8,8 +8,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from wtw_dry_run import RUNNER
+
+PI_SDK = Path("/home/pi/Unitree/sdk/unitree_legged_sdk")
 
 
 class ReadyPrompt:
@@ -55,6 +58,52 @@ def replace_once(source, before, after):
     if source.count(before) != 1:
         raise SystemExit(f"Unexpected Pi deployment script near {before!r}. No test started.")
     return source.replace(before, after, 1)
+
+
+def continuous_runner_source(source):
+    source = replace_once(
+        source, "log = {k: [] for k in (", "log = {k: deque(maxlen=30000) for k in (",
+    )
+    source = replace_once(
+        source,
+        "log_phase, log_state = [], []",
+        "log_phase, log_state = deque(maxlen=30000), deque(maxlen=30000)",
+    )
+    return replace_once(source, "if quit_ok:", 'if quit_ok or test.phase == "ABORTED":')
+
+
+def continuous_bridge_source(source):
+    source = replace_once(
+        source,
+        '  if (!dry && process_running("Legged_sport"))',
+        '  if (run && std::strcmp(argv[2], "continuous") == 0) max_s = HUGE_VAL;\n'
+        '  if (!dry && process_running("Legged_sport"))',
+    )
+    source = replace_once(
+        source,
+        "  std::vector<double> periods;",
+        "  std::vector<double> periods;\n  periods.reserve(30000);",
+    )
+    return replace_once(
+        source,
+        "    periods.push_back(tn - t_prev); t_prev = tn;",
+        "    if (periods.size() < 30000) periods.push_back(tn - t_prev);\n"
+        "    else periods[k % 30000] = tn - t_prev;\n"
+        "    t_prev = tn;",
+    )
+
+
+def build_continuous_bridge(source, directory):
+    copied = directory / "lowlevel_bridge.cpp"
+    copied.write_text(source)
+    binary = directory / "lowlevel_bridge"
+    print("Building the continuous Go1 bridge from the Pi source.", flush=True)
+    subprocess.run(
+        ["g++", "-std=c++11", "-O2", "-Wall", f"-I{PI_SDK / 'include'}", str(copied),
+         f"-L{PI_SDK / 'lib'}", "-lunitree_legged_sdk_arm64", "-lpthread", "-o", str(binary)],
+        check=True,
+    )
+    return binary
 
 
 def prepare_stand(script, directory, gamepad=False):
@@ -103,10 +152,22 @@ policy_np.NumpyPolicy = use_wtw""",
 """.rstrip(),
     )
     if gamepad:
+        drive_source = continuous_runner_source((directory / "runner.py").read_text())
+        compile(drive_source, str(directory / "runner.py"), "exec")
+        runner = replace_once(runner, "import inspect\n", "from collections import deque\nimport inspect\n")
+        runner = replace_once(runner, "self.starts = []", "self.starts = deque(maxlen=3000)")
+        runner = replace_once(runner, "self.latency_ms = []", "self.latency_ms = deque(maxlen=3000)")
+        runner = replace_once(
+            runner,
+            'runpy.run_path("runner.py", run_name="__main__")',
+            f'exec(compile({drive_source!r}, "runner.py", "exec"),\n'
+            '             {"__name__": "__main__", "__file__": str(Path("runner.py").resolve()),\n'
+            '              "deque": deque})',
+        )
         runner = replace_once(
             runner,
             "commands=(((0.0, 0.0, 0.0), 3.0),))",
-            "commands=(((0.0, 0.0, 0.0), POWERED_POLICY_SECONDS),))",
+            'commands=(((0.0, 0.0, 0.0), float("inf")),))',
         )
         runner = replace_once(
             runner,
@@ -128,7 +189,7 @@ policy_np.NumpyPolicy = use_wtw""",
             "from wtw_gamepad_dry import GamepadSteering",
             "from wtw_gamepad_dry import (\n"
             "        GamepadSteering, POWERED_BACKWARD_LIMIT, POWERED_FORWARD_LIMIT,\n"
-            "        POWERED_LATERAL_LIMIT, POWERED_POLICY_SECONDS,\n"
+            "        POWERED_LATERAL_LIMIT,\n"
             "    )",
         )
         runner = replace_once(
@@ -164,11 +225,15 @@ policy_np.NumpyPolicy = use_wtw""",
     script = replace_once(
         script,
         'echo "The robot will STAND UP, the learned POLICY stands 3 s, WALKS FORWARD at most 1 m (0.35 m/s, 2.8 s), stands 3 s,"',
-        ('echo "The robot will STAND UP for up to three short Walk These Ways moves."'
+        ('echo "The robot will STAND UP and accept GameSir steering until you end the session."'
          if gamepad else 'echo "The robot will STAND UP and run Walk These Ways briefly with zero requested velocity."'),
     )
     if gamepad:
         script = script.replace("2 m clear IN FRONT, 1 m clear elsewhere", "3 m clear on all sides")
+        script = script.replace('[ -x ./lowlevel_bridge ]', '[ -x "$WTW_DRIVE_BRIDGE" ]')
+        script = replace_once(
+            script, "./lowlevel_bridge --run 180", '"$WTW_DRIVE_BRIDGE" --run continuous',
+        )
     script = replace_once(
         script,
         'echo "runner finished"',
@@ -317,11 +382,12 @@ def replace_confirmation(script, phrase):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true", help="offer the operator prompt for a powered stand")
-    parser.add_argument("--gamepad", action="store_true", help="enable up to three four-direction moves")
+    parser.add_argument("--gamepad", action="store_true", help="enable continuous four-direction steering")
     args = parser.parse_args()
     directory = Path(__file__).resolve().parent
     original = directory / "run_floor_walk_test.sh"
-    for name in ("lowlevel_bridge", "runner.py", "policy_meta.json", "wtw_stock.npz"):
+    bridge_name = "lowlevel_bridge.cpp" if args.gamepad else "lowlevel_bridge"
+    for name in (bridge_name, "runner.py", "policy_meta.json", "wtw_stock.npz"):
         if not (directory / name).is_file():
             raise SystemExit(f"Missing {directory / name}. No test started.")
     if args.gamepad:
@@ -330,12 +396,20 @@ def main():
                 raise SystemExit(f"Missing {directory / name}. No test started.")
     script = prepare_stand(original.read_text(), directory, args.gamepad)
     subprocess.run(["bash", "-n", "-c", script], check=True)
+    bridge_source = (
+        continuous_bridge_source((directory / bridge_name).read_text()) if args.gamepad else None
+    )
     if not args.run:
         print("PASS: local deployment script matches the powered-stand wrapper. No robot traffic.")
         return
     if os.geteuid() != 0 or not sys.stdin.isatty():
         raise SystemExit("Run with sudo in an interactive Pi SSH terminal.")
-    raise SystemExit(subprocess.call(["bash", "-c", script, str(original)]))
+    cmd = ["bash", "-c", script, str(original)]
+    if bridge_source is None:
+        raise SystemExit(subprocess.call(cmd))
+    with TemporaryDirectory(prefix="go1-wtw-") as temporary:
+        bridge = build_continuous_bridge(bridge_source, Path(temporary))
+        raise SystemExit(subprocess.call(cmd, env={**os.environ, "WTW_DRIVE_BRIDGE": str(bridge)}))
 
 
 if __name__ == "__main__":
