@@ -80,11 +80,12 @@ def add_sport_handoff(script):
     first, last = script.index(start), script.index(end)
     if first >= last:
         raise SystemExit("Unexpected Sport handoff order. No test started.")
-    # Install cleanup before pausing anything. The earlier operator prompt
+    # Install cleanup before touching either controller. The earlier operator prompt
     # and process checks still run before this block.
     handoff = r'''BR=""
 KEEPER=""
 KEEPER_START=""
+KEEPER_DIR=""
 PAUSED_CONTROLLERS=0
 
 keeper_matches() {
@@ -99,16 +100,16 @@ cleanup() {
     echo "bridge exit code $?"
   fi
   if pgrep -x lowlevel_bridge >/dev/null; then
-    echo "Low-level bridge still present. Sport supervisor left paused."
+    echo "Low-level bridge still present. Sport supervisor left disabled."
     return
   fi
   if [ "$PAUSED_CONTROLLERS" -eq 1 ]; then
     python3 /home/pi/go1-deploy/resume_controllers.py
   fi
-  if keeper_matches; then
-    kill -CONT "$KEEPER" && echo "Resumed Sport supervisor after bridge exit."
-  else
-    echo "Check Sport status before using the high-level controller."
+  if [ -n "$KEEPER_DIR" ] && ! pgrep -x keep_sport_aliv >/dev/null; then
+    keeper_log=$(mktemp /tmp/go1-sport-supervisor.XXXXXX.log) || return
+    (cd "$KEEPER_DIR" && exec nohup ./keep_sport_alive.sh) </dev/null >>"$keeper_log" 2>&1 &
+    echo "Restarted Sport supervisor after bridge exit (log $keeper_log)."
   fi
 }
 trap cleanup EXIT
@@ -133,22 +134,33 @@ if [ "${#keepers[@]}" -eq 1 ]; then
   fi
   KEEPER_START=$(awk '{print $22}' "/proc/$candidate/stat") || exit 2
   KEEPER="$candidate"
-  keeper_matches && kill -STOP "$KEEPER" || exit 2
-  sleep 0.2
-  if ! keeper_matches || [[ "$(ps -o stat= -p "$KEEPER")" != *T* ]]; then
-    echo "REFUSED: Sport supervisor did not pause"
+  KEEPER_DIR=$(readlink -f "/proc/$candidate/cwd") || exit 2
+  [ -x "$KEEPER_DIR/keep_sport_alive.sh" ] || exit 2
+  keeper_matches && kill -TERM "$KEEPER" || exit 2
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    if ! keeper_matches; then break; fi
+    sleep 0.2
+  done
+  if pgrep -x keep_sport_aliv >/dev/null; then
+    echo "REFUSED: Sport supervisor did not exit"
     exit 2
   fi
-  echo "Paused Sport supervisor (PID $KEEPER)."
+  echo "Stopped Sport supervisor (PID $KEEPER)."
 fi
 
 if pgrep -x Legged_sport >/dev/null; then
   echo "Stopping Legged_sport."
-  pkill -INT -x Legged_sport
-  sleep 2
+  for signal in INT TERM KILL; do
+    if ! pgrep -x Legged_sport >/dev/null; then break; fi
+    pkill -"$signal" -x Legged_sport
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+      if ! pgrep -x Legged_sport >/dev/null; then break; fi
+      sleep 0.2
+    done
+  done
 fi
 if pgrep -x Legged_sport >/dev/null; then
-  echo "REFUSED: Legged_sport did not stop"
+  echo "REFUSED: Legged_sport did not exit"
   exit 2
 fi
 PAUSED_CONTROLLERS=1
