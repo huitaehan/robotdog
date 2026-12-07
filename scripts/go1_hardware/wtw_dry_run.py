@@ -1,5 +1,6 @@
-"""Run the Pi's scripted floor walk with Walk These Ways and simulated feedback."""
+"""Run Walk These Ways on the Pi with simulated feedback."""
 
+import argparse
 import os
 from pathlib import Path
 import re
@@ -52,10 +53,17 @@ def use_wtw(weights, meta_path):
     return policy
 
 policy_np.NumpyPolicy = use_wtw
+gamepad = None
+if sys.argv[2] == "gamepad":
+    from wtw_gamepad_dry import GamepadSteering
+    gamepad = GamepadSteering()
+    gamepad.start()
 sys.argv = ["runner.py", "--test", "floor_walk", "--weights", "wtw_stock.npz"]
 try:
     runpy.run_path("runner.py", run_name="__main__")
 finally:
+    if gamepad is not None:
+        gamepad.close()
     gaps = np.diff(policy.starts) * 1000
     for label, samples in (
         ("Actual policy call intervals", gaps),
@@ -77,6 +85,9 @@ def wait_for_dry_bridge(bridge, log_path):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--gamepad", action="store_true", help="use browser steering over SSH")
+    args = parser.parse_args()
     os.chdir(Path.home() / "go1-deploy")
     for name in ("lowlevel_bridge.cpp", "runner.py", "wtw_stock.npz"):
         if not Path(name).is_file():
@@ -92,7 +103,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="go1-wtw-build-") as build:
         executable = build_dry_bridge(Path(build), Path(sdk).parent, env)
-        result, sent_go, phases, archive = run_simulation(executable, env)
+        result, sent_go, phases, archive = run_simulation(executable, env, args.gamepad)
 
     if archive:
         report_timing(Path(archive))
@@ -127,7 +138,7 @@ def build_dry_bridge(directory, sdk, env):
     return executable
 
 
-def run_simulation(executable, env):
+def run_simulation(executable, env, gamepad):
     with tempfile.NamedTemporaryFile(prefix="go1-wtw-bridge-", suffix=".log", delete=False) as log:
         log_path = Path(log.name)
         print(f"Bridge log: {log_path}", flush=True)
@@ -137,7 +148,7 @@ def run_simulation(executable, env):
         )
         try:
             wait_for_dry_bridge(bridge, log_path)
-            return run_trial(bridge, env)
+            return run_trial(bridge, env, gamepad)
         finally:
             if bridge.poll() is None:
                 bridge.terminate()
@@ -164,10 +175,10 @@ def report_timing(archive):
 
 
 
-def run_trial(bridge, env):
+def run_trial(bridge, env, gamepad):
     script_dir = str(Path(__file__).resolve().parent)
     runner = subprocess.Popen(
-        [sys.executable, "-u", "-c", RUNNER, script_dir],
+        [sys.executable, "-u", "-c", RUNNER, script_dir, "gamepad" if gamepad else "scripted"],
         env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, text=True,
     )
@@ -175,6 +186,7 @@ def run_trial(bridge, env):
     sent_quit = False
     phases = []
     archive = None
+    steering_checked = False
     try:
         for line in runner.stdout:
             print(line, end="", flush=True)
@@ -188,13 +200,19 @@ def run_trial(bridge, env):
                     runner.stdin.write("q\n")
                     runner.stdin.flush()
                     sent_quit = True
+            if line.startswith("PASS: GameSir steering and return to zero"):
+                steering_checked = True
             if line.startswith("wrote "):
                 archive = line[len("wrote "):].strip()
             if "preflight OK" in line and not sent_go and bridge.poll() is None:
                 runner.stdin.write("go\n")
                 runner.stdin.flush()
                 sent_go = True
-        return runner.wait(), sent_go, phases, archive
+        status = runner.wait()
+        if status == 0 and gamepad and not steering_checked:
+            status = 1
+            print("GameSir check incomplete: forward/turn input followed by zero was not observed.")
+        return status, sent_go, phases, archive
     finally:
         runner.stdin.close()
         runner.stdout.close()
