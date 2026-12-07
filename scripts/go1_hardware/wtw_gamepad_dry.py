@@ -1,10 +1,13 @@
 """Feed browser GameSir input into the Pi runner."""
 
+import time
 from http.server import HTTPServer
 from threading import Thread
-import time
 
 import go1_gamepad
+
+POWERED_FORWARD_LIMIT = 0.20
+POWERED_FORWARD_SECONDS = 2.5
 
 
 class BrowserSteering(go1_gamepad.SteeringInput):
@@ -23,8 +26,9 @@ class BrowserSteering(go1_gamepad.SteeringInput):
         )
         result = super().update(packet, now)
         if self.powered:
-            armed, forward, _, _ = result
-            result = (armed, min(0.12, max(0.0, forward)), 0.0, 0.0)
+            armed, gated_forward, _, _ = result
+            velocity = POWERED_FORWARD_LIMIT * forward if gated_forward > 0 else 0.0
+            result = (armed, velocity, 0.0, 0.0)
         self.latest = (now, result[0], result[1:])
         if result[0] and neutral_a_edge:
             self.arm_count += 1
@@ -48,10 +52,12 @@ class GamepadSteering:
         self.input = BrowserSteering(powered)
         self.saw_motion = False
         self.saw_zero = False
+        self.forward_deadline = None
+        self.forward_window_expired = False
         self.server = HTTPServer(("127.0.0.1", 8765), go1_gamepad.Handler)
         self.server.steering = self.input
         self.server.transport = None
-        self.server.steering_label = "POWERED TEST | " if powered else "DRY RUN | "
+        self.server.steering_label = "WALK THESE WAYS | " if powered else "DRY RUN | "
         self.thread = Thread(target=self.server.serve_forever, daemon=True)
 
     def start(self):
@@ -66,9 +72,10 @@ class GamepadSteering:
         original = getattr(runner_core, trial_name)
         if self.powered:
             go1_gamepad.PAGE = go1_gamepad.PAGE.replace(
-                b"Wait for POLICY in the Pi terminal.",
+                b"Wait for POLICY in the Pi terminal. Hold LB to steer,",
                 b"When Pi phase is READY, center the sticks, release LB, and press A "
-                b"once to start the stand. Keep LB released until POLICY.",
+                b"once to start the stand. In POLICY, hold LB and push the left "
+                b"stick forward,",
             )
 
         def steerable_trial(*args, **kwargs):
@@ -87,6 +94,8 @@ class GamepadSteering:
                         ready = True
                     if not ready:
                         velocity = (0.0, 0.0, 0.0)
+                    if self.powered:
+                        velocity = self.limit_forward_window(velocity, time.monotonic())
                     trial.fsm.set_cmd(velocity)
                     if any(velocity) and not self.saw_motion:
                         self.saw_motion = True
@@ -103,6 +112,17 @@ class GamepadSteering:
         self.thread.start()
         mode = "Powered test" if self.powered else "Dry-run"
         print(f"{mode} GameSir page ready on Pi port 8765.", flush=True)
+
+    def limit_forward_window(self, velocity, now):
+        if self.forward_deadline is None and velocity[0] > 0:
+            self.forward_deadline = now + POWERED_FORWARD_SECONDS
+        if self.forward_deadline is not None and now >= self.forward_deadline:
+            if not self.forward_window_expired:
+                self.forward_window_expired = True
+                self.server.steering_label = "WALK THESE WAYS | Forward window ended | "
+                print("GameSir forward window ended. Requested velocity is zero.", flush=True)
+            return (0.0, 0.0, 0.0)
+        return velocity
 
     def use_browser_start(self, trial):
         step = trial.step

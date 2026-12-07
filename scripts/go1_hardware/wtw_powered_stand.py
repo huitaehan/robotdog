@@ -3,11 +3,11 @@
 import argparse
 import os
 import re
-from pathlib import Path
 import shlex
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from wtw_dry_run import RUNNER
 
@@ -106,12 +106,17 @@ policy_np.NumpyPolicy = use_wtw""",
         runner = replace_once(
             runner,
             'if np.any(np.asarray(cmd) != 0):',
-            'if not (0.0 <= cmd[0] <= 0.12 and cmd[1] == cmd[2] == 0):',
+            'if not (0.0 <= cmd[0] <= POWERED_FORWARD_LIMIT and cmd[1] == cmd[2] == 0):',
         )
         runner = replace_once(
             runner,
             "Powered stand requires a zero velocity command.",
             "Powered GameSir trial requires a bounded forward-only command.",
+        )
+        runner = replace_once(
+            runner,
+            "from wtw_gamepad_dry import GamepadSteering",
+            "from wtw_gamepad_dry import GamepadSteering, POWERED_FORWARD_LIMIT",
         )
         runner = replace_once(
             runner, "gamepad = GamepadSteering()", "gamepad = GamepadSteering(powered=True)",
@@ -146,7 +151,7 @@ policy_np.NumpyPolicy = use_wtw""",
     script = replace_once(
         script,
         'echo "The robot will STAND UP, the learned POLICY stands 3 s, WALKS FORWARD at most 1 m (0.35 m/s, 2.8 s), stands 3 s,"',
-        ('echo "The robot will STAND UP and allow GameSir forward steering for 3 policy seconds."'
+        ('echo "The robot will STAND UP and run a short Walk These Ways forward trial."'
          if gamepad else 'echo "The robot will STAND UP and run Walk These Ways briefly with zero requested velocity."'),
     )
     script = replace_once(
