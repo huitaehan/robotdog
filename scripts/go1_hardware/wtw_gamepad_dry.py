@@ -1,4 +1,4 @@
-"""Feed browser GameSir input into the Pi runner."""
+"""Feed browser GameSir input into the Pi runner or check the input by itself."""
 
 import time
 from http.server import HTTPServer
@@ -10,6 +10,15 @@ POWERED_FORWARD_LIMIT = 0.20
 POWERED_FORWARD_SECONDS = 2.5
 POWERED_START_SECONDS = 8.0
 POWERED_POLICY_SECONDS = POWERED_START_SECONDS + POWERED_FORWARD_SECONDS + 0.5
+INPUT_TIMEOUT_SECONDS = 0.25
+
+
+def with_stick_readout(page):
+    return page.replace(
+        b"await response.text();",
+        rb'await response.text() + "\nLB: " + (button(4) ? "pressed" : "released")'
+        b' + " | Left stick forward: " + axes[0].toFixed(2);',
+    )
 
 
 class BrowserSteering(go1_gamepad.SteeringInput):
@@ -43,7 +52,7 @@ class BrowserSteering(go1_gamepad.SteeringInput):
 
     def velocity(self):
         timestamp, _, velocity = self.latest
-        if time.monotonic() - timestamp >= 0.25:
+        if time.monotonic() - timestamp >= INPUT_TIMEOUT_SECONDS:
             return (0.0, 0.0, 0.0)
         return velocity
 
@@ -83,11 +92,8 @@ class GamepadSteering:
                 b"release LB to stop walking.",
                 b"release LB to stop walking. If you held LB before POLICY, "
                 b"release and press it again.",
-            ).replace(
-                b"await response.text();",
-                rb'await response.text() + "\nLB: " + (button(4) ? "pressed" : "released")'
-                b' + " | Left stick forward: " + axes[0].toFixed(2);',
             )
+            go1_gamepad.PAGE = with_stick_readout(go1_gamepad.PAGE)
 
         def steerable_trial(*args, **kwargs):
             trial = original(*args, **kwargs)
@@ -166,7 +172,10 @@ class GamepadSteering:
             if trial.phase == "READY" and self.input.arm_count > ready_arm_count:
                 ready_arm_count = self.input.arm_count
                 timestamp, armed, velocity = self.input.latest
-                if armed and not any(velocity) and time.monotonic() - timestamp < 0.25:
+                if (
+                    armed and not any(velocity)
+                    and time.monotonic() - timestamp < INPUT_TIMEOUT_SECONDS
+                ):
                     print("GameSir A accepted: starting powered stand.", flush=True)
                     operator("go")
             result = step(*args, **kwargs)
@@ -182,7 +191,10 @@ class GamepadSteering:
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             timestamp, armed, velocity = self.input.latest
-            if armed and not any(velocity) and time.monotonic() - timestamp < 0.25:
+            if (
+                armed and not any(velocity)
+                and time.monotonic() - timestamp < INPUT_TIMEOUT_SECONDS
+            ):
                 return
             time.sleep(0.025)
         raise SystemExit("GameSir was not armed within two minutes. No bridge started.")
@@ -191,3 +203,82 @@ class GamepadSteering:
         self.server.shutdown()
         self.thread.join()
         self.server.server_close()
+
+
+class InputCheck(BrowserSteering):
+    """Report sustained forward input through the powered browser input gate."""
+
+    def __init__(self):
+        super().__init__(powered=True)
+        self.forward_since = None
+        self.peak = 0.0
+
+    def update(self, packet, now):
+        self.report_timeout(now)
+        result = super().update(packet, now)
+        if result[1] > 0:
+            if self.forward_since is None:
+                self.forward_since = now
+            self.peak = max(self.peak, result[1])
+        elif self.forward_since is not None:
+            focused, _, b, lb, forward, _, _ = packet
+            if not focused:
+                reason = "browser lost focus or gamepad disconnected"
+            elif b:
+                reason = "B disarmed steering"
+            elif not lb:
+                reason = "LB reported released"
+            else:
+                reason = f"stick stopped requesting forward (axis={forward:+.2f})"
+            self.finish(now, reason)
+        return result
+
+    def report_timeout(self, now):
+        if self.forward_since is not None:
+            deadline = self.latest[0] + INPUT_TIMEOUT_SECONDS
+            if now >= deadline:
+                self.finish(deadline, "browser packet gap reached 250 ms")
+
+    def finish(self, now, reason):
+        if self.forward_since is not None:
+            duration = now - self.forward_since
+            print(
+                f"Forward input held {duration:.2f} s, peak {self.peak:.3f} m/s. "
+                f"Ended because {reason}.",
+                flush=True,
+            )
+            self.forward_since = None
+            self.peak = 0.0
+
+
+def main():
+    paragraph_start = go1_gamepad.PAGE.index(b"<p>")
+    paragraph_end = go1_gamepad.PAGE.index(b"</p>") + len(b"</p>")
+    page = (
+        go1_gamepad.PAGE[:paragraph_start]
+        + b"<p>Input check only. Click here, center the sticks, and press A to arm. "
+        b"Hold LB and push the left stick fully forward for five seconds, then release LB. "
+        b"Read the Pi terminal to see what ended the command.</p>"
+        + go1_gamepad.PAGE[paragraph_end:]
+    )
+    go1_gamepad.PAGE = with_stick_readout(page).replace(
+        b"await response.text()",
+        b'(await response.text()).replace("Stand requested", "Armed")',
+    )
+    steering = InputCheck()
+    with HTTPServer(("127.0.0.1", 8765), go1_gamepad.Handler) as server:
+        server.steering = steering
+        server.transport = None
+        server.steering_label = "INPUT CHECK | NO MOTOR TRAFFIC | "
+        server.timeout = 0.05
+        print("Input check ready on Pi port 8765. No motor traffic.", flush=True)
+        try:
+            while True:
+                server.handle_request()
+                steering.report_timeout(time.monotonic())
+        except KeyboardInterrupt:
+            steering.finish(time.monotonic(), "the input check was stopped")
+
+
+if __name__ == "__main__":
+    main()
