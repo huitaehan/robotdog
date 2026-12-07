@@ -58,6 +58,7 @@ policy_np.NumpyPolicy = use_wtw""",
     script = replace_once(script, '[ -f ./policy_weights.npz ]', '[ -f ./wtw_stock.npz ]')
     script = replace_once(script, "policy_weights.npz missing", "wtw_stock.npz missing")
     script = replace_confirmation(script)
+    script = add_sport_handoff(script)
     script = replace_once(
         script,
         'echo "The robot will STAND UP, the learned POLICY stands 3 s, WALKS FORWARD at most 1 m (0.35 m/s, 2.8 s), stands 3 s,"',
@@ -69,6 +70,91 @@ policy_np.NumpyPolicy = use_wtw""",
         'status=$?\necho "Walk These Ways stand runner exit: $status"\nexit "$status"',
     )
     return script
+
+
+def add_sport_handoff(script):
+    start = 'if pgrep -x Legged_sport >/dev/null; then'
+    end = 'LOG=bridge_walk_'
+    if script.count(start) != 1 or script.count(end) != 1:
+        raise SystemExit("Unexpected Sport handoff in Pi script. No test started.")
+    first, last = script.index(start), script.index(end)
+    if first >= last:
+        raise SystemExit("Unexpected Sport handoff order. No test started.")
+    # Install cleanup before pausing anything. The earlier operator prompt
+    # and process checks still run before this block.
+    handoff = r'''BR=""
+KEEPER=""
+KEEPER_START=""
+PAUSED_CONTROLLERS=0
+
+keeper_matches() {
+  [ -n "$KEEPER" ] &&
+    [ "$(awk '{print $22}' "/proc/$KEEPER/stat" 2>/dev/null)" = "$KEEPER_START" ]
+}
+
+cleanup() {
+  if [ -n "$BR" ] && kill -0 "$BR" 2>/dev/null; then
+    kill -TERM "$BR"
+    wait "$BR"
+    echo "bridge exit code $?"
+  fi
+  if pgrep -x lowlevel_bridge >/dev/null; then
+    echo "Low-level bridge still present. Sport supervisor left paused."
+    return
+  fi
+  if [ "$PAUSED_CONTROLLERS" -eq 1 ]; then
+    python3 /home/pi/go1-deploy/resume_controllers.py
+  fi
+  if keeper_matches; then
+    kill -CONT "$KEEPER" && echo "Resumed Sport supervisor after bridge exit."
+  else
+    echo "Check Sport status before using the high-level controller."
+  fi
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+mapfile -t keepers < <(pgrep -x keep_sport_aliv)
+if [ "${#keepers[@]}" -gt 1 ]; then
+  echo "REFUSED: multiple Sport supervisors found"
+  exit 2
+fi
+if [ "${#keepers[@]}" -eq 1 ]; then
+  candidate="${keepers[0]}"
+  if ! grep -zEq '(^|/)keep_sport_alive\.sh$' "/proc/$candidate/cmdline"; then
+    echo "REFUSED: unable to identify Sport supervisor"
+    exit 2
+  fi
+  if [[ "$(ps -o stat= -p "$candidate")" == *T* ]]; then
+    echo "REFUSED: Sport supervisor already paused"
+    exit 2
+  fi
+  KEEPER_START=$(awk '{print $22}' "/proc/$candidate/stat") || exit 2
+  KEEPER="$candidate"
+  keeper_matches && kill -STOP "$KEEPER" || exit 2
+  sleep 0.2
+  if ! keeper_matches || [[ "$(ps -o stat= -p "$KEEPER")" != *T* ]]; then
+    echo "REFUSED: Sport supervisor did not pause"
+    exit 2
+  fi
+  echo "Paused Sport supervisor (PID $KEEPER)."
+fi
+
+if pgrep -x Legged_sport >/dev/null; then
+  echo "Stopping Legged_sport."
+  pkill -INT -x Legged_sport
+  sleep 2
+fi
+if pgrep -x Legged_sport >/dev/null; then
+  echo "REFUSED: Legged_sport did not stop"
+  exit 2
+fi
+PAUSED_CONTROLLERS=1
+python3 /home/pi/go1-keyboard/pause-controllers.py || exit 2
+'''
+    return script[:first] + handoff + script[last:]
 
 
 def replace_confirmation(script):
