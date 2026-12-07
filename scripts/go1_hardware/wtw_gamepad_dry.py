@@ -10,15 +10,15 @@ import go1_gamepad
 class BrowserSteering(go1_gamepad.SteeringInput):
     def __init__(self):
         super().__init__()
-        self.latest = (0.0, (0.0, 0.0, 0.0))
+        self.latest = (0.0, False, (0.0, 0.0, 0.0))
 
     def update(self, packet, now):
         result = super().update(packet, now)
-        self.latest = (now, result[1:])
+        self.latest = (now, result[0], result[1:])
         return result
 
     def velocity(self):
-        timestamp, velocity = self.latest
+        timestamp, _, velocity = self.latest
         if time.monotonic() - timestamp >= 0.25:
             return (0.0, 0.0, 0.0)
         return velocity
@@ -66,6 +66,15 @@ class GamepadSteering:
         runner_core.FloorWalkTest = floor_walk
         self.thread.start()
         print("Dry-run GameSir page ready on Pi port 8765.", flush=True)
+
+    def wait_for_arm(self):
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            timestamp, armed, velocity = self.input.latest
+            if armed and not any(velocity) and time.monotonic() - timestamp < 0.25:
+                return
+            time.sleep(0.025)
+        raise SystemExit("GameSir was not armed within two minutes. No bridge started.")
 
     def close(self):
         self.server.shutdown()

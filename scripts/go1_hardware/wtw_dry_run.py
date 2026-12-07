@@ -60,6 +60,11 @@ if sys.argv[2] == "gamepad":
     gamepad.start()
 sys.argv = ["runner.py", "--test", "floor_walk", "--weights", "wtw_stock.npz"]
 try:
+    if gamepad is not None:
+        gamepad.wait_for_arm()
+        print("GameSir armed; ready to start dry bridge.", flush=True)
+        if sys.stdin.readline().strip() != "start":
+            raise SystemExit("Dry bridge startup did not complete.")
     runpy.run_path("runner.py", run_name="__main__")
 finally:
     if gamepad is not None:
@@ -138,23 +143,57 @@ def build_dry_bridge(directory, sdk, env):
     return executable
 
 
+def start_runner(env, gamepad):
+    script_dir = str(Path(__file__).resolve().parent)
+    return subprocess.Popen(
+        [sys.executable, "-u", "-c", RUNNER, script_dir,
+         "gamepad" if gamepad else "scripted"],
+        env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True,
+    )
+
+
 def run_simulation(executable, env, gamepad):
+    runner = None
+    bridge = None
     with tempfile.NamedTemporaryFile(prefix="go1-wtw-bridge-", suffix=".log", delete=False) as log:
         log_path = Path(log.name)
         print(f"Bridge log: {log_path}", flush=True)
-        bridge = subprocess.Popen(
-            [str(executable), "--dry-run", "--no-stdin"],
-            env=env, stdout=log, stderr=subprocess.STDOUT,
-        )
         try:
+            if gamepad:
+                runner = start_runner(env, gamepad)
+                while True:
+                    line = runner.stdout.readline()
+                    if not line:
+                        raise SystemExit("GameSir setup did not complete. No bridge started.")
+                    print(line, end="", flush=True)
+                    if line.strip() == "GameSir armed; ready to start dry bridge.":
+                        break
+
+            bridge = subprocess.Popen(
+                [str(executable), "--dry-run", "--no-stdin"],
+                env=env, stdout=log, stderr=subprocess.STDOUT,
+            )
             wait_for_dry_bridge(bridge, log_path)
-            return run_trial(bridge, env, gamepad)
+            if runner is None:
+                runner = start_runner(env, gamepad)
+            else:
+                runner.stdin.write("start\n")
+                runner.stdin.flush()
+            return run_trial(bridge, runner, gamepad)
         finally:
-            if bridge.poll() is None:
-                bridge.terminate()
-            bridge.wait(timeout=5)
-            print("Bridge final lines:")
-            print("\n".join(log_path.read_text(errors="replace").splitlines()[-10:]))
+            if runner is not None:
+                runner.stdin.close()
+                runner.stdout.close()
+                if runner.poll() is None:
+                    runner.terminate()
+                    runner.wait(timeout=5)
+            if bridge is not None:
+                if bridge.poll() is None:
+                    bridge.terminate()
+                bridge.wait(timeout=5)
+                print("Bridge final lines:")
+                print("\n".join(log_path.read_text(errors="replace").splitlines()[-10:]))
 
 
 def report_timing(archive):
@@ -175,50 +214,37 @@ def report_timing(archive):
 
 
 
-def run_trial(bridge, env, gamepad):
-    script_dir = str(Path(__file__).resolve().parent)
-    runner = subprocess.Popen(
-        [sys.executable, "-u", "-c", RUNNER, script_dir, "gamepad" if gamepad else "scripted"],
-        env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, text=True,
-    )
+def run_trial(bridge, runner, gamepad):
     sent_go = False
     sent_quit = False
     phases = []
     archive = None
     steering_checked = False
-    try:
-        for line in runner.stdout:
-            print(line, end="", flush=True)
-            match = re.match(r"^\[\s*[\d.]+\] phase (\w+)\s+FSM ", line)
-            if match:
-                phase = match.group(1)
-                phases.append(phase)
-                if phase == "DONE" and not sent_quit:
-                    # The runner accepts q after folding. Avoid waiting in
-                    # the terminal phase while still monitoring telemetry.
-                    runner.stdin.write("q\n")
-                    runner.stdin.flush()
-                    sent_quit = True
-            if line.startswith("PASS: GameSir steering and return to zero"):
-                steering_checked = True
-            if line.startswith("wrote "):
-                archive = line[len("wrote "):].strip()
-            if "preflight OK" in line and not sent_go and bridge.poll() is None:
-                runner.stdin.write("go\n")
+    for line in runner.stdout:
+        print(line, end="", flush=True)
+        match = re.match(r"^\[\s*[\d.]+\] phase (\w+)\s+FSM ", line)
+        if match:
+            phase = match.group(1)
+            phases.append(phase)
+            if phase == "DONE" and not sent_quit:
+                # The runner accepts q after folding. Avoid waiting in
+                # the terminal phase while still monitoring telemetry.
+                runner.stdin.write("q\n")
                 runner.stdin.flush()
-                sent_go = True
-        status = runner.wait()
-        if status == 0 and gamepad and not steering_checked:
-            status = 1
-            print("GameSir check incomplete: forward/turn input followed by zero was not observed.")
-        return status, sent_go, phases, archive
-    finally:
-        runner.stdin.close()
-        runner.stdout.close()
-        if runner.poll() is None:
-            runner.terminate()
-            runner.wait(timeout=5)
+                sent_quit = True
+        if line.startswith("PASS: GameSir steering and return to zero"):
+            steering_checked = True
+        if line.startswith("wrote "):
+            archive = line[len("wrote "):].strip()
+        if "preflight OK" in line and not sent_go and bridge.poll() is None:
+            runner.stdin.write("go\n")
+            runner.stdin.flush()
+            sent_go = True
+    status = runner.wait()
+    if status == 0 and gamepad and not steering_checked:
+        status = 1
+        print("GameSir check incomplete: forward/turn input followed by zero was not observed.")
+    return status, sent_go, phases, archive
 
 
 if __name__ == "__main__":
