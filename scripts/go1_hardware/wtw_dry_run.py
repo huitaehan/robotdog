@@ -15,9 +15,11 @@ import numpy as np
 # Keep the Pi runner's preflight, state machine, output guards, and logging.
 # Substitute the policy constructor only in the temporary runner process.
 RUNNER = """
+import inspect
 import json
 import runpy
 import sys
+import textwrap
 import time
 from pathlib import Path
 
@@ -25,7 +27,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path.cwd()))
 sys.path.insert(0, sys.argv[1])
-from deploy import policy_np
+from deploy import fsm, policy_np
 from wtw_policy import WalkTheseWaysPolicy
 
 class TimedPolicy(WalkTheseWaysPolicy):
@@ -52,6 +54,32 @@ def use_wtw(weights, meta_path):
     print("Using stock Walk These Ways policy (wtw_stock.npz).", flush=True)
     return policy
 
+def use_wall_clock_scheduler():
+    source = textwrap.dedent(inspect.getsource(fsm.Fsm.step))
+    edits = (
+        ("            self.tick = 0\\n            self._go",
+         "            self.tick = 0\\n            self.policy_deadline = None\\n            self._go"),
+        ("        if self.tick % c.decim == 0:",
+         "        import time\\n"
+         "        now = time.monotonic()\\n"
+         "        deadline = self.policy_deadline\\n"
+         "        if deadline is None or now >= deadline:\\n"
+         "            period = self.policy.policy_dt\\n"
+         "            if deadline is None or now - deadline >= period:\\n"
+         "                self.policy_deadline = now + period\\n"
+         "            else:\\n"
+         "                self.policy_deadline = max(deadline + period, now + 0.75 * period)"),
+    )
+    for before, after in edits:
+        if source.count(before) != 1:
+            raise SystemExit("Unrecognized Pi FSM scheduler; no test commands were sent.")
+        source = source.replace(before, after)
+    compiled = {}
+    exec(compile(source, inspect.getfile(fsm.Fsm.step), "exec"), vars(fsm), compiled)
+    fsm.Fsm.step = compiled["step"]
+    print("Using monotonic 20 ms policy deadlines (dry run only).", flush=True)
+
+use_wall_clock_scheduler()
 policy_np.NumpyPolicy = use_wtw
 gamepad = None
 if sys.argv[2] == "gamepad":
