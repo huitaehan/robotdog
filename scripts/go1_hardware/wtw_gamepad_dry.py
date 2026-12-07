@@ -14,11 +14,17 @@ class BrowserSteering(go1_gamepad.SteeringInput):
         self.latest = (0.0, False, (0.0, 0.0, 0.0))
 
     def update(self, packet, now):
+        was_armed = self.latest[1]
         result = super().update(packet, now)
         if self.powered:
             armed, forward, _, _ = result
             result = (armed, min(0.12, max(0.0, forward)), 0.0, 0.0)
         self.latest = (now, result[0], result[1:])
+        if self.powered and result[0] != was_armed:
+            if result[0]:
+                print("GameSir armed. Keep the browser focused.", flush=True)
+            else:
+                print("GameSir disarmed. Focus the browser and press A again.", flush=True)
         return result
 
     def velocity(self):
@@ -50,15 +56,25 @@ class GamepadSteering:
         )
         trial_name = "FloorStandTest" if self.powered else "FloorWalkTest"
         original = getattr(runner_core, trial_name)
+        if self.powered:
+            go1_gamepad.PAGE = go1_gamepad.PAGE.replace(
+                b"Wait for POLICY in the Pi terminal.",
+                b"After typing go on the Pi, return here and press A to re-arm. "
+                b"Keep LB released and sticks centered until the Pi reaches POLICY.",
+            )
 
         def steerable_trial(*args, **kwargs):
             trial = original(*args, **kwargs)
             step = trial.fsm.step
 
             ready = not self.powered
+            policy_phase = None
 
             def steering_step(*state, **extra):
-                nonlocal ready
+                nonlocal ready, policy_phase
+                if self.powered and trial.phase != policy_phase:
+                    policy_phase = trial.phase
+                    self.server.steering_phase = policy_phase
                 if trial.phase == "POLICY":
                     velocity = self.input.velocity()
                     if not any(velocity):
