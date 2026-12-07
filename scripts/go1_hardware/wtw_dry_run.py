@@ -8,6 +8,8 @@ import sys
 import tempfile
 import time
 
+import numpy as np
+
 
 # Keep the Pi runner's preflight, state machine, output guards, and logging.
 # Substitute the policy constructor only in the temporary runner process.
@@ -52,7 +54,7 @@ def wait_for_dry_bridge(bridge, log_path):
 
 def main():
     os.chdir(Path.home() / "go1-deploy")
-    for name in ("lowlevel_bridge", "runner.py", "wtw_stock.npz"):
+    for name in ("lowlevel_bridge.cpp", "runner.py", "wtw_stock.npz"):
         if not Path(name).is_file():
             raise SystemExit(f"Missing {Path.cwd() / name}")
 
@@ -64,16 +66,54 @@ def main():
     env["OPENBLAS_NUM_THREADS"] = "1"
     print("Starting simulated Go1 bridge. No motor traffic.", flush=True)
 
+    with tempfile.TemporaryDirectory(prefix="go1-wtw-build-") as build:
+        executable = build_dry_bridge(Path(build), Path(sdk).parent, env)
+        result, sent_go, phases, archive = run_simulation(executable, env)
+
+    if archive:
+        report_timing(Path(archive))
+    if result != 0 or not sent_go:
+        raise SystemExit(f"Dry run incomplete. Runner exit={result}, sent go={sent_go}.")
+    if "ABORTED" in phases or "DONE" not in phases:
+        raise SystemExit("Dry run did not complete. Phases: " + " -> ".join(phases))
+    print("PASS: Walk These Ways runner reached DONE with simulated feedback.")
+
+
+def build_dry_bridge(directory, sdk, env):
+    source = Path("lowlevel_bridge.cpp").read_text()
+    edits = {
+        'bool dry = argc >= 2 && std::string(argv[1]) == "--dry-run";': "bool dry = true;",
+        'bool run = argc >= 3 && std::string(argv[1]) == "--run";': "bool run = false;",
+        "double max_s = dry ? 30.0 :": "double max_s = dry ? 60.0 :",
+    }
+    for before, after in edits.items():
+        if source.count(before) != 1:
+            raise SystemExit("Unexpected bridge source. No bridge or runner was started.")
+        source = source.replace(before, after)
+    copied_source = directory / "lowlevel_bridge_dry.cpp"
+    copied_source.write_text(source)
+    executable = directory / "lowlevel_bridge_dry"
+    print("Building a temporary dry-only bridge with a 60-second limit.", flush=True)
+    subprocess.run(
+        ["g++", "-std=c++11", "-O2", "-Wall", f"-I{sdk / 'include'}",
+         str(copied_source), f"-L{sdk / 'lib'}", "-lunitree_legged_sdk_arm64",
+         "-lpthread", "-o", str(executable)],
+        env=env, check=True,
+    )
+    return executable
+
+
+def run_simulation(executable, env):
     with tempfile.NamedTemporaryFile(prefix="go1-wtw-bridge-", suffix=".log", delete=False) as log:
         log_path = Path(log.name)
         print(f"Bridge log: {log_path}", flush=True)
         bridge = subprocess.Popen(
-            ["./lowlevel_bridge", "--dry-run", "--no-stdin"],
+            [str(executable), "--dry-run", "--no-stdin"],
             env=env, stdout=log, stderr=subprocess.STDOUT,
         )
         try:
             wait_for_dry_bridge(bridge, log_path)
-            result, sent_go, phases = run_trial(bridge, env)
+            return run_trial(bridge, env)
         finally:
             if bridge.poll() is None:
                 bridge.terminate()
@@ -81,11 +121,23 @@ def main():
             print("Bridge final lines:")
             print("\n".join(log_path.read_text(errors="replace").splitlines()[-10:]))
 
-    if result != 0 or not sent_go:
-        raise SystemExit(f"Dry run incomplete. Runner exit={result}, sent go={sent_go}.")
-    if "ABORTED" in phases or "DONE" not in phases:
-        raise SystemExit("Dry run did not complete. Phases: " + " -> ".join(phases))
-    print("PASS: Walk These Ways runner reached DONE with simulated feedback.")
+
+def report_timing(archive):
+    with np.load(archive, allow_pickle=False) as data:
+        elapsed = np.diff(data["t"]) * 1000
+        loop = data["loop_ms"]
+        phases = data["phase"]
+    if len(elapsed) == 0:
+        return
+    # Report gaps at the policy phase, where inference actually runs.
+    for label, samples in (
+        ("Policy-phase feedback gaps", elapsed[phases[1:] == "POLICY"]),
+        ("Policy-phase runner work", loop[phases == "POLICY"]),
+    ):
+        if len(samples):
+            p50, p99 = np.percentile(samples, [50, 99])
+            print(f"{label} ms: p50={p50:.2f}, p99={p99:.2f}, max={samples.max():.2f}")
+
 
 
 def run_trial(bridge, env):
@@ -97,17 +149,20 @@ def run_trial(bridge, env):
     )
     sent_go = False
     phases = []
+    archive = None
     try:
         for line in runner.stdout:
             print(line, end="", flush=True)
             match = re.match(r"^\[\s*[\d.]+\] phase (\w+)\s+FSM ", line)
             if match:
                 phases.append(match.group(1))
+            if line.startswith("wrote "):
+                archive = line[len("wrote "):].strip()
             if "preflight OK" in line and not sent_go and bridge.poll() is None:
                 runner.stdin.write("go\n")
                 runner.stdin.flush()
                 sent_go = True
-        return runner.wait(), sent_go, phases
+        return runner.wait(), sent_go, phases, archive
     finally:
         runner.stdin.close()
         runner.stdout.close()
