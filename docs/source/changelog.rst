@@ -38,8 +38,9 @@ Changed
 ^^^^^^^
 
 - The Go1 Walk These Ways GameSir trial gives the operator eight seconds to start
-  steering. It caps forward commands at 0.20 m/s and returns them to zero 2.5
-  seconds after the first forward command. The page shows LB and left stick input.
+  steering. It caps forward commands at 0.35 m/s and allows up to two seconds of
+  forward requests within four seconds of the first request. The page shows LB
+  and left stick input.
 - ``demo`` downloads its checkpoint and motion from a GitHub release instead of
   Google Cloud Storage.
 - Upgraded MuJoCo and MuJoCo Warp to 4.0.1. mjlab now depends on ``mujoco-core``

@@ -6,10 +6,11 @@ from threading import Thread
 
 import go1_gamepad
 
-POWERED_FORWARD_LIMIT = 0.20
-POWERED_FORWARD_SECONDS = 2.5
+POWERED_FORWARD_LIMIT = 0.35
+POWERED_FORWARD_SECONDS = 2.0
+POWERED_TRAVEL_WINDOW_SECONDS = 4.0
 POWERED_START_SECONDS = 8.0
-POWERED_POLICY_SECONDS = POWERED_START_SECONDS + POWERED_FORWARD_SECONDS + 0.5
+POWERED_POLICY_SECONDS = POWERED_START_SECONDS + POWERED_TRAVEL_WINDOW_SECONDS + 0.5
 INPUT_TIMEOUT_SECONDS = 0.25
 
 
@@ -65,6 +66,9 @@ class GamepadSteering:
         self.saw_zero = False
         self.forward_start_deadline = None
         self.forward_deadline = None
+        self.last_forward_tick = None
+        self.forward_seconds = 0.0
+        self.peak_forward = 0.0
         self.forward_window_expired = False
         self.server = HTTPServer(("127.0.0.1", 8765), go1_gamepad.Handler)
         self.server.steering = self.input
@@ -135,11 +139,17 @@ class GamepadSteering:
             self.forward_start_deadline = now + POWERED_START_SECONDS
             print(
                 f"GameSir steering ready. You have {POWERED_START_SECONDS:g} seconds "
-                "to hold LB and push the left stick forward.",
+                "to hold LB and push the left stick forward. "
+                f"Full stick requests {POWERED_FORWARD_LIMIT:.2f} m/s for up to "
+                f"{POWERED_FORWARD_SECONDS:g} seconds of forward input.",
                 flush=True,
             )
+        # Charge the preceding interval only when we applied a forward request.
+        if self.last_forward_tick is not None:
+            self.forward_seconds += now - self.last_forward_tick
+            self.last_forward_tick = None
         deadline = self.forward_deadline or self.forward_start_deadline
-        if now >= deadline:
+        if now >= deadline or self.forward_seconds >= POWERED_FORWARD_SECONDS:
             if not self.forward_window_expired:
                 self.forward_window_expired = True
                 self.server.steering_label = "WALK THESE WAYS | Forward window ended | "
@@ -147,12 +157,17 @@ class GamepadSteering:
                     print("GameSir timed out waiting for a forward command.", flush=True)
                 else:
                     print(
-                        "GameSir forward window ended. Requested velocity is zero.",
+                        "GameSir forward window ended. Requested velocity is zero. "
+                        f"Forward requested for {self.forward_seconds:.2f} s, "
+                        f"peak {self.peak_forward:.3f} m/s.",
                         flush=True,
                     )
             return (0.0, 0.0, 0.0)
-        if self.forward_deadline is None and velocity[0] > 0:
-            self.forward_deadline = now + POWERED_FORWARD_SECONDS
+        if velocity[0] > 0:
+            if self.forward_deadline is None:
+                self.forward_deadline = now + POWERED_TRAVEL_WINDOW_SECONDS
+            self.last_forward_tick = now
+            self.peak_forward = max(self.peak_forward, velocity[0])
         return velocity
 
     def use_browser_start(self, trial):
