@@ -111,18 +111,24 @@ policy_np.NumpyPolicy = use_wtw""",
         runner = replace_once(
             runner,
             'if np.any(np.asarray(cmd) != 0):',
-            'if not (0.0 <= cmd[0] <= POWERED_FORWARD_LIMIT and cmd[1] == cmd[2] == 0):',
+            """if not (
+            -POWERED_BACKWARD_LIMIT <= cmd[0] <= POWERED_FORWARD_LIMIT
+            and abs(cmd[1]) <= POWERED_LATERAL_LIMIT
+            and (cmd[0] == 0 or cmd[1] == 0)
+            and cmd[2] == 0
+        ):""",
         )
         runner = replace_once(
             runner,
             "Powered stand requires a zero velocity command.",
-            "Powered GameSir trial requires a bounded forward-only command.",
+            "Powered GameSir trial requires a bounded single-axis translation command.",
         )
         runner = replace_once(
             runner,
             "from wtw_gamepad_dry import GamepadSteering",
             "from wtw_gamepad_dry import (\n"
-            "        GamepadSteering, POWERED_FORWARD_LIMIT, POWERED_POLICY_SECONDS,\n"
+            "        GamepadSteering, POWERED_BACKWARD_LIMIT, POWERED_FORWARD_LIMIT,\n"
+            "        POWERED_LATERAL_LIMIT, POWERED_POLICY_SECONDS,\n"
             "    )",
         )
         runner = replace_once(
@@ -158,9 +164,11 @@ policy_np.NumpyPolicy = use_wtw""",
     script = replace_once(
         script,
         'echo "The robot will STAND UP, the learned POLICY stands 3 s, WALKS FORWARD at most 1 m (0.35 m/s, 2.8 s), stands 3 s,"',
-        ('echo "The robot will STAND UP and run a short Walk These Ways forward trial."'
+        ('echo "The robot will STAND UP and run a short Walk These Ways travel trial."'
          if gamepad else 'echo "The robot will STAND UP and run Walk These Ways briefly with zero requested velocity."'),
     )
+    if gamepad:
+        script = script.replace("2 m clear IN FRONT, 1 m clear elsewhere", "2 m clear on all sides")
     script = replace_once(
         script,
         'echo "runner finished"',
@@ -309,7 +317,7 @@ def replace_confirmation(script, phrase):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true", help="offer the operator prompt for a powered stand")
-    parser.add_argument("--gamepad", action="store_true", help="enable the short forward-only trial")
+    parser.add_argument("--gamepad", action="store_true", help="enable short four-direction travel")
     args = parser.parse_args()
     directory = Path(__file__).resolve().parent
     original = directory / "run_floor_walk_test.sh"

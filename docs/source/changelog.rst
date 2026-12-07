@@ -8,7 +8,7 @@ Upcoming version (not yet released)
 Added
 ^^^^^
 
-- Added a GameSir input check that reports how long forward input stays active
+- Added a GameSir input check that reports how long travel input stays active
   and what interrupts it, without starting the Go1 motor bridge. The browser
   shows all raw stick axes before filtering.
 - Added ``play --checkpoint-file latest`` to load the last checkpoint of the newest
@@ -38,9 +38,10 @@ Changed
 ^^^^^^^
 
 - The Go1 Walk These Ways GameSir trial gives the operator eight seconds to start
-  steering. It caps forward commands at 0.35 m/s and allows up to two seconds of
-  forward requests within four seconds of the first request. The page shows LB
-  and left stick input.
+  steering. The left stick requests forward, backward, or sideways travel along
+  its dominant axis. Full stick requests 0.35 m/s forward or 0.30 m/s backward or
+  sideways. All directions share two seconds of motion requests within four
+  seconds of the first request.
 - ``demo`` downloads its checkpoint and motion from a GitHub release instead of
   Google Cloud Storage.
 - Upgraded MuJoCo and MuJoCo Warp to 4.0.1. mjlab now depends on ``mujoco-core``
