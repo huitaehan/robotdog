@@ -24,6 +24,7 @@ int main(int argc, char* argv[]) {
   std::signal(SIGINT, SIG_IGN);
   UDP udp(HIGHLEVEL, 8090, argv[1], 8082);
   HighCmd command{};
+  HighState state{};
   udp.InitCmdData(command);
 
   // The Python bridge sends one atomic four-float write per input sample.
@@ -32,6 +33,9 @@ int main(int argc, char* argv[]) {
   bool armed = false;
   bool rearm_required = false;
   bool had_feedback = false;
+  bool steering_ready = false;
+  int last_requested_mode = -1;
+  int last_reported_mode = -1;
   auto last_input = Clock::now();
   auto last_feedback = Clock::time_point{};
   auto armed_at = Clock::time_point{};
@@ -57,6 +61,7 @@ int main(int argc, char* argv[]) {
           started = true;
           armed = true;
           armed_at = now;
+          steering_ready = false;
         }
       } else if (bytes >= 0 || (errno != EAGAIN && errno != EINTR)) {
         armed = false;
@@ -71,6 +76,12 @@ int main(int argc, char* argv[]) {
     if (udp.udpState.RecvCount != received && udp.udpState.RecvCRCError == crc_errors &&
         udp.udpState.FlagError == flag_errors) {
       last_feedback = now;
+      udp.GetRecv(state);
+      if (state.mode != last_reported_mode) {
+        last_reported_mode = state.mode;
+        std::cerr << "Go1 reported mode " << last_reported_mode
+                  << ", body height " << state.bodyHeight << " m.\n";
+      }
     }
     const bool feedback = last_feedback != Clock::time_point{} && now - last_feedback < 250ms;
     if (feedback != had_feedback) {
@@ -83,7 +94,8 @@ int main(int argc, char* argv[]) {
     }
 
     if (started) {
-      command.mode = 1;  // Stand in place.
+      const bool rising = armed && now - armed_at < 2s;
+      command.mode = rising ? 6 : 1;  // Position stand-up, then hold stance.
       command.gaitType = 0;
       command.velocity[0] = 0;
       command.velocity[1] = 0;
@@ -91,14 +103,22 @@ int main(int argc, char* argv[]) {
       const auto forward = input[1];
       const auto lateral = input[2];
       const auto yaw = input[3];
-      if (armed && feedback && now - armed_at >= 2s &&
+      const bool neutral = forward == 0 && lateral == 0 && yaw == 0;
+      if (armed && feedback && !rising && neutral) {
+        steering_ready = true;
+      }
+      if (armed && feedback && steering_ready && !neutral &&
           std::abs(forward) <= 0.15f && std::abs(lateral) <= 0.10f &&
-          std::abs(yaw) <= 0.25f && (forward != 0 || lateral != 0 || yaw != 0)) {
+          std::abs(yaw) <= 0.25f) {
         command.mode = 2;
         command.gaitType = 1;
         command.velocity[0] = forward;
         command.velocity[1] = lateral;
         command.yawSpeed = yaw;
+      }
+      if (command.mode != last_requested_mode) {
+        last_requested_mode = command.mode;
+        std::cerr << "Requesting Go1 mode " << last_requested_mode << ".\n";
       }
       udp.SetSend(command);
       udp.Send();
