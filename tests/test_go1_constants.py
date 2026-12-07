@@ -8,6 +8,7 @@ import pytest
 
 from mjlab.asset_zoo.robots.unitree_go1 import go1_constants
 from mjlab.entity import Entity
+from mjlab.tasks.velocity.config.go1.hardware import unitree_go1_hardware_env_cfg
 from mjlab.utils.string import resolve_expr
 
 
@@ -112,3 +113,26 @@ def test_go1_entity_creation(go1_entity) -> None:
   assert go1_entity.num_joints == 12
   assert go1_entity.is_actuated
   assert not go1_entity.is_fixed_base
+
+
+def test_go1_hardware_profile_matches_pi_stand_and_feedback() -> None:
+  cfg = unitree_go1_hardware_env_cfg()
+  assert "base_lin_vel" not in cfg.observations["actor"].terms
+  assert "base_lin_vel" in cfg.observations["critic"].terms
+  assert cfg.sim.mujoco.timestep * cfg.decimation == pytest.approx(0.02)
+
+  model = Entity(cfg.scene.entities["robot"]).spec.compile()
+  qpos = model.key("init_state").qpos
+  # Read by joint name so this also catches a swapped or inverted hip sign.
+  for leg, target in {
+    "FR": (-0.1, 0.8, -1.5),
+    "FL": (+0.1, 0.8, -1.5),
+    "RR": (-0.1, 1.0, -1.5),
+    "RL": (+0.1, 1.0, -1.5),
+  }.items():
+    addresses = [
+      model.joint(f"{leg}_{joint}_joint").qposadr[0] for joint in ("hip", "thigh", "calf")
+    ]
+    np.testing.assert_allclose(qpos[addresses], target, atol=1e-6)
+  np.testing.assert_allclose(model.actuator_gainprm[:, 0], 20.0)
+  np.testing.assert_allclose(model.actuator_biasprm[:, 2], -0.5)

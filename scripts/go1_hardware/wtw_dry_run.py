@@ -1,16 +1,15 @@
-"""Run Walk These Ways on the Pi with simulated feedback."""
+"""Run a Go1 policy on the Pi with simulated feedback."""
 
 import argparse
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 import numpy as np
-
 
 # Keep the Pi runner's preflight, state machine, output guards, and logging.
 # Substitute the policy constructor only in the temporary runner process.
@@ -81,10 +80,11 @@ def use_wall_clock_scheduler():
 
 use_wall_clock_scheduler()
 policy_np.NumpyPolicy = use_wtw
+policy_name = "Walk These Ways"
 gamepad = None
 if sys.argv[2] == "gamepad":
     from wtw_gamepad_dry import GamepadSteering
-    gamepad = GamepadSteering()
+    gamepad = GamepadSteering(policy_name=policy_name)
     gamepad.start()
 sys.argv = ["runner.py", "--test", "floor_walk", "--weights", "wtw_stock.npz"]
 try:
@@ -119,12 +119,27 @@ def wait_for_dry_bridge(bridge, log_path):
     raise SystemExit("Bridge did not confirm dry-run mode. Runner was never started.")
 
 
+def runner_source(mjlab_weights=None):
+    if mjlab_weights is None:
+        return RUNNER
+    return RUNNER.replace(
+        "from wtw_policy import WalkTheseWaysPolicy",
+        "from mjlab_go1_policy import MjlabGo1Policy as WalkTheseWaysPolicy",
+    ).replace(
+        "Using stock Walk These Ways policy (wtw_stock.npz).", "Using MJLab Go1 hardware policy."
+    ).replace(
+        'policy_name = "Walk These Ways"', 'policy_name = "MJLab Go1"',
+    ).replace('"wtw_stock.npz"', repr(str(mjlab_weights)))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gamepad", action="store_true", help="use browser steering over SSH")
+    parser.add_argument("--mjlab-weights", type=Path, help="NumPy bundle for an MJLab Go1 actor")
     args = parser.parse_args()
+    mjlab_weights = args.mjlab_weights.resolve() if args.mjlab_weights else None
     os.chdir(Path.home() / "go1-deploy")
-    for name in ("lowlevel_bridge.cpp", "runner.py", "wtw_stock.npz"):
+    for name in ("lowlevel_bridge.cpp", "runner.py", mjlab_weights or "wtw_stock.npz"):
         if not Path(name).is_file():
             raise SystemExit(f"Missing {Path.cwd() / name}")
 
@@ -138,7 +153,9 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="go1-wtw-build-") as build:
         executable = build_dry_bridge(Path(build), Path(sdk).parent, env)
-        result, sent_go, phases, archive, timings = run_simulation(executable, env, args.gamepad)
+        result, sent_go, phases, archive, timings = run_simulation(
+            executable, env, args.gamepad, mjlab_weights,
+        )
 
     if archive:
         report_timing(Path(archive))
@@ -148,7 +165,8 @@ def main():
         raise SystemExit(f"Dry run incomplete. Runner exit={result}, sent go={sent_go}.")
     if "ABORTED" in phases or "DONE" not in phases:
         raise SystemExit("Dry run did not complete. Phases: " + " -> ".join(phases))
-    print("PASS: Walk These Ways runner reached DONE with simulated feedback.")
+    policy = "MJLab Go1" if mjlab_weights else "Walk These Ways"
+    print(f"PASS: {policy} runner reached DONE with simulated feedback.")
 
 
 def build_dry_bridge(directory, sdk, env):
@@ -175,17 +193,17 @@ def build_dry_bridge(directory, sdk, env):
     return executable
 
 
-def start_runner(env, gamepad):
+def start_runner(env, gamepad, mjlab_weights=None):
     script_dir = str(Path(__file__).resolve().parent)
     return subprocess.Popen(
-        [sys.executable, "-u", "-c", RUNNER, script_dir,
+        [sys.executable, "-u", "-c", runner_source(mjlab_weights), script_dir,
          "gamepad" if gamepad else "scripted"],
         env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, text=True,
     )
 
 
-def run_simulation(executable, env, gamepad):
+def run_simulation(executable, env, gamepad, mjlab_weights=None):
     runner = None
     bridge = None
     with tempfile.NamedTemporaryFile(prefix="go1-wtw-bridge-", suffix=".log", delete=False) as log:
@@ -193,7 +211,7 @@ def run_simulation(executable, env, gamepad):
         print(f"Bridge log: {log_path}", flush=True)
         try:
             if gamepad:
-                runner = start_runner(env, gamepad)
+                runner = start_runner(env, gamepad, mjlab_weights)
                 while True:
                     line = runner.stdout.readline()
                     if not line:
@@ -208,7 +226,7 @@ def run_simulation(executable, env, gamepad):
             )
             wait_for_dry_bridge(bridge, log_path)
             if runner is None:
-                runner = start_runner(env, gamepad)
+                runner = start_runner(env, gamepad, mjlab_weights)
             else:
                 runner.stdin.write("start\n")
                 runner.stdin.flush()

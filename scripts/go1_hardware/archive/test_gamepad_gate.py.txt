@@ -1,0 +1,54 @@
+class GamepadGate:
+    def __init__(self):
+        self.phase = "idle"
+        self.velocity = (0, 0, 0)
+        self.previous_buttons = set()
+        self.last_input = None
+    def stop(self):
+        self.phase = "idle"
+        self.velocity = (0, 0, 0)
+        self.last_input = None
+    def check_timeout(self, now):
+        if self.last_input is not None and now - self.last_input >= 0.35:
+            self.stop()
+    def update(self, buttons, velocity, now):
+        self.check_timeout(now)
+        pressed = buttons - self.previous_buttons
+        self.previous_buttons = buttons.copy()
+        if "B" in buttons:
+            self.stop()
+            return
+        self.last_input = now
+        neutral = velocity == (0, 0, 0) and "LB" not in buttons
+        if self.phase == "idle" and neutral and pressed == {"A"}:
+            self.phase = "calibration_requested"
+        elif self.phase == "ready" and neutral and pressed == {"X"}:
+            self.phase = "active"
+        self.velocity = (
+            velocity if self.phase == "active" and "LB" in buttons else (0, 0, 0)
+        )
+    def calibration_complete(self, now):
+        self.check_timeout(now)
+        if self.phase == "calibration_requested":
+            self.phase = "ready"
+gate = GamepadGate()
+zero = (0, 0, 0)
+gate.update({"X"}, zero, 0.00)
+assert gate.phase == "idle"
+gate.update({"A"}, zero, 0.01)
+assert gate.phase == "calibration_requested"
+gate.update({"X"}, zero, 0.02)
+gate.calibration_complete(0.03)
+gate.update({"X"}, zero, 0.04)
+assert gate.phase == "ready", "Holding X must not start control"
+gate.update(set(), zero, 0.05)
+gate.update({"X"}, zero, 0.06)
+assert gate.phase == "active"
+gate.update({"LB"}, (0.2, 0, 0), 0.07)
+assert gate.velocity == (0.2, 0, 0)
+gate.update(set(), (0.2, 0, 0), 0.08)
+assert gate.velocity == zero
+gate.update({"LB"}, (0.2, 0, 0), 0.09)
+gate.check_timeout(0.45)
+assert gate.phase == "idle" and gate.velocity == zero
+print("PASS: startup order, LB release, and input timeout")

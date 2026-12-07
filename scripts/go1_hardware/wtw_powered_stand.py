@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from wtw_dry_run import RUNNER
+from wtw_dry_run import runner_source
 
 PI_SDK = Path("/home/pi/Unitree/sdk/unitree_legged_sdk")
 
@@ -106,8 +106,10 @@ def build_continuous_bridge(source, directory):
     return binary
 
 
-def prepare_stand(script, directory, gamepad=False):
-    runner = replace_once(RUNNER, '"--test", "floor_walk"', '"--test", "floor_stand"')
+def prepare_stand(script, directory, gamepad=False, mjlab_weights=None):
+    runner = replace_once(
+        runner_source(mjlab_weights), '"--test", "floor_walk"', '"--test", "floor_stand"',
+    )
     runner = replace_once(
         runner,
         '    def act(self, obs):',
@@ -193,7 +195,9 @@ policy_np.NumpyPolicy = use_wtw""",
             "    )",
         )
         runner = replace_once(
-            runner, "gamepad = GamepadSteering()", "gamepad = GamepadSteering(powered=True)",
+            runner,
+            "gamepad = GamepadSteering(policy_name=policy_name)",
+            "gamepad = GamepadSteering(powered=True, policy_name=policy_name)",
         )
         runner = replace_once(
             runner,
@@ -218,15 +222,17 @@ policy_np.NumpyPolicy = use_wtw""",
         "python3 runner.py --test floor_walk --meta policy_meta.json --weights policy_weights.npz",
         "OPENBLAS_NUM_THREADS=1 " + runner_command,
     )
-    script = replace_once(script, '[ -f ./policy_weights.npz ]', '[ -f ./wtw_stock.npz ]')
-    script = replace_once(script, "policy_weights.npz missing", "wtw_stock.npz missing")
+    weights = str(mjlab_weights) if mjlab_weights else "./wtw_stock.npz"
+    script = replace_once(script, '[ -f ./policy_weights.npz ]', f'[ -f {shlex.quote(weights)} ]')
+    script = replace_once(script, "policy_weights.npz missing", "Selected Go1 policy is missing")
     script = replace_confirmation(script, "LYING CLEAR GAMEPAD" if gamepad else "LYING CLEAR STAND")
     script = add_sport_handoff(script)
+    policy_name = "MJLab Go1" if mjlab_weights else "Walk These Ways"
     script = replace_once(
         script,
         'echo "The robot will STAND UP, the learned POLICY stands 3 s, WALKS FORWARD at most 1 m (0.35 m/s, 2.8 s), stands 3 s,"',
-        ('echo "The robot will STAND UP and accept GameSir steering until you end the session."'
-         if gamepad else 'echo "The robot will STAND UP and run Walk These Ways briefly with zero requested velocity."'),
+        (f'echo "The robot will STAND UP and run {policy_name} with continuous GameSir steering."'
+         if gamepad else f'echo "The robot will STAND UP and run {policy_name} with zero requested velocity."'),
     )
     if gamepad:
         script = script.replace("2 m clear IN FRONT, 1 m clear elsewhere", "3 m clear on all sides")
@@ -237,7 +243,7 @@ policy_np.NumpyPolicy = use_wtw""",
     script = replace_once(
         script,
         'echo "runner finished"',
-        'status=$?\necho "Walk These Ways stand runner exit: $status"\nexit "$status"',
+        f'status=$?\necho "{policy_name} stand runner exit: $status"\nexit "$status"',
     )
     return script
 
@@ -383,18 +389,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true", help="offer the operator prompt for a powered stand")
     parser.add_argument("--gamepad", action="store_true", help="enable continuous steering and turning")
+    parser.add_argument("--mjlab-weights", type=Path, help="NumPy bundle for an MJLab Go1 actor")
     args = parser.parse_args()
+    mjlab_weights = args.mjlab_weights.resolve() if args.mjlab_weights else None
     directory = Path(__file__).resolve().parent
     original = directory / "run_floor_walk_test.sh"
     bridge_name = "lowlevel_bridge.cpp" if args.gamepad else "lowlevel_bridge"
-    for name in (bridge_name, "runner.py", "policy_meta.json", "wtw_stock.npz"):
+    for name in (bridge_name, "runner.py", "policy_meta.json", mjlab_weights or "wtw_stock.npz"):
         if not (directory / name).is_file():
             raise SystemExit(f"Missing {directory / name}. No test started.")
     if args.gamepad:
         for name in ("go1_gamepad.py", "wtw_gamepad_dry.py"):
             if not (directory / name).is_file():
                 raise SystemExit(f"Missing {directory / name}. No test started.")
-    script = prepare_stand(original.read_text(), directory, args.gamepad)
+    if mjlab_weights:
+        from mjlab_go1_policy import MjlabGo1Policy
+
+        MjlabGo1Policy(mjlab_weights)
+    script = prepare_stand(original.read_text(), directory, args.gamepad, mjlab_weights)
     subprocess.run(["bash", "-n", "-c", script], check=True)
     bridge_source = (
         continuous_bridge_source((directory / bridge_name).read_text()) if args.gamepad else None

@@ -84,8 +84,9 @@ class BrowserSteering(go1_gamepad.SteeringInput):
 
 
 class GamepadSteering:
-    def __init__(self, powered=False):
+    def __init__(self, powered=False, policy_name="Walk These Ways"):
         self.powered = powered
+        self.policy_name = policy_name
         self.input = BrowserSteering(powered)
         self.saw_motion = False
         self.saw_zero = False
@@ -94,7 +95,7 @@ class GamepadSteering:
         self.server = HTTPServer(("127.0.0.1", 8765), go1_gamepad.Handler)
         self.server.steering = self.input
         self.server.transport = None
-        self.server.steering_label = "WALK THESE WAYS | " if powered else "DRY RUN | "
+        self.server.steering_label = f"{policy_name.upper()} | " if powered else "DRY RUN | "
         self.thread = Thread(target=self.server.serve_forever, daemon=True)
 
     def start(self):
@@ -136,7 +137,7 @@ class GamepadSteering:
                     trial.fsm.set_cmd(velocity)
                     if any(velocity) and not self.saw_motion:
                         self.saw_motion = True
-                        print(f"GameSir reached Walk These Ways: {velocity}", flush=True)
+                        print(f"GameSir reached {self.policy_name}: {velocity}", flush=True)
                     elif self.saw_motion and not self.saw_zero and not any(velocity):
                         self.saw_zero = True
                         print("PASS: GameSir steering and return to zero.", flush=True)
@@ -166,7 +167,7 @@ class GamepadSteering:
 
     def finish_session(self):
         self.session_finished = True
-        self.server.steering_label = "WALK THESE WAYS | Travel session ended | "
+        self.server.steering_label = f"{self.policy_name.upper()} | Travel session ended | "
         print("GameSir travel session ended. Requested velocity is zero.", flush=True)
 
     def use_browser_start(self, trial):
