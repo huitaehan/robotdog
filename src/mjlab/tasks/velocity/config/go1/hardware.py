@@ -17,6 +17,7 @@ from .env_cfgs import unitree_go1_flat_env_cfg
 
 GO1_HARDWARE_TASK = "Mjlab-Velocity-Flat-Unitree-Go1-Hardware"
 GO1_SLOPE_HARDWARE_TASK = "Mjlab-Velocity-Slope-Unitree-Go1-Hardware"
+MAX_SLOPE_ANGLE_DEG = 30.0
 
 
 def unitree_go1_hardware_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
@@ -69,28 +70,36 @@ def unitree_go1_hardware_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
 
 
 def unitree_go1_slope_hardware_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
-  """Train on flat ground and gentle slopes with the same hardware actor."""
+  """Train on flat ground and slopes up to 30 degrees with the hardware actor."""
   cfg = unitree_go1_hardware_env_cfg(play=play)
   terrain = cfg.scene.terrain
   assert terrain is not None
   terrain.terrain_type = "generator"
+  max_grade = math.tan(math.radians(MAX_SLOPE_ANGLE_DEG))
+  ramp_geometry = {
+    "platform_width": 1.2,
+    "horizontal_scale": 0.05,
+    "vertical_scale": 0.001,
+  }
   sub_terrains: dict[str, SubTerrainCfg]
   if play:
-    # A repeatable uphill test with a level starting platform.
-    grade = math.tan(math.radians(8.0))
+    # Separate repeatable tests with level starting platforms at either end.
     sub_terrains = {
-      "uphill": hf_pyramid_slope_inv(slope_range=(grade, grade), platform_width=1.2)
+      "uphill": hf_pyramid_slope_inv(
+        slope_range=(max_grade, max_grade), **ramp_geometry
+      ),
+      "downhill": hf_pyramid_slope(slope_range=(max_grade, max_grade), **ramp_geometry),
     }
     cfg.events.pop("randomize_terrain", None)
   else:
-    grade_range = (math.tan(math.radians(3.0)), math.tan(math.radians(12.0)))
+    grade_range = (math.tan(math.radians(3.0)), max_grade)
     sub_terrains = {
       "flat": flat(proportion=0.25),
       "uphill": hf_pyramid_slope_inv(
-        proportion=0.375, slope_range=grade_range, platform_width=1.2
+        proportion=0.375, slope_range=grade_range, **ramp_geometry
       ),
       "downhill": hf_pyramid_slope(
-        proportion=0.375, slope_range=grade_range, platform_width=1.2
+        proportion=0.375, slope_range=grade_range, **ramp_geometry
       ),
     }
   # Use ordered rows to guarantee coverage of the configured slope grades.
@@ -98,11 +107,17 @@ def unitree_go1_slope_hardware_env_cfg(play: bool = False) -> ManagerBasedRlEnvC
   terrain.terrain_generator = TerrainGeneratorCfg(
     size=(6.0, 6.0),
     curriculum=True,
-    num_rows=1 if play else 4,
+    num_rows=1 if play else 6,
     sub_terrains=sub_terrains,
   )
   cfg.sim.mujoco.iterations = 20
   cfg.sim.mujoco.ls_iterations = 40
+  # Keep traction above tan(30°) even at the low end of randomization.
+  cfg.events["foot_friction_slide"].params["ranges"] = (0.70, 1.50)
+  # A trunk that pitches with the ramp must not immediately end the episode.
+  cfg.terminations["fell_over"].params["limit_angle"] = math.radians(
+    MAX_SLOPE_ANGLE_DEG + 15.0
+  )
   pose_range = cfg.events["reset_base"].params["pose_range"]
   pose_range.update(x=(-0.1, 0.1), y=(-0.1, 0.1))
   # Reset before the outer edge of the patch, where neighboring tiles can meet.

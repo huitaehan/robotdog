@@ -1,5 +1,6 @@
 """Tests for go1_constants.py."""
 
+import math
 import re
 
 import mujoco
@@ -157,8 +158,17 @@ def test_go1_slope_profile_keeps_the_flat_checkpoint_interface() -> None:
   uphill, downhill = tiles["uphill"], tiles["downhill"]
   assert isinstance(uphill, HfPyramidSlopedTerrainCfg) and uphill.inverted
   assert isinstance(downhill, HfPyramidSlopedTerrainCfg) and not downhill.inverted
+  for ramp in (uphill, downhill):
+    assert tuple(math.degrees(math.atan(grade)) for grade in ramp.slope_range) == pytest.approx(
+      (3.0, 30.0)
+    )
+  assert flat.terminations["fell_over"].params["limit_angle"] == pytest.approx(math.radians(25))
+  assert slope.terminations["fell_over"].params["limit_angle"] == pytest.approx(math.radians(45))
 
   play_terrain = unitree_go1_slope_hardware_env_cfg(play=True).scene.terrain
   assert play_terrain is not None
   assert play_terrain.terrain_generator is not None
-  assert tuple(play_terrain.terrain_generator.sub_terrains) == ("uphill",)
+  assert tuple(play_terrain.terrain_generator.sub_terrains) == ("uphill", "downhill")
+  for ramp in play_terrain.terrain_generator.sub_terrains.values():
+    assert isinstance(ramp, HfPyramidSlopedTerrainCfg)
+    assert ramp.slope_range == pytest.approx((math.tan(math.radians(30)),) * 2)

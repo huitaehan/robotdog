@@ -95,11 +95,16 @@ uv run play Mjlab-Velocity-Flat-Unitree-Go1-Hardware \
 ### Fine-tune on slopes
 
 `Mjlab-Velocity-Slope-Unitree-Go1-Hardware` mixes flat tiles with uphill and
-downhill pyramid slopes at nominal grades from 3° to 12°. Robots start on
+downhill pyramid slopes at nominal angles from 3° to 30°. Robots start on
 small level platforms. The slope actor uses the same 45 inputs and SDK
 targets as the flat hardware actor, so it can resume from a flat checkpoint
 and use the same Pi bundle converter. The actor can use IMU and joint feedback
 as it moves from the platform onto the slope.
+
+The slope simulator randomizes foot sliding friction from 0.70 to 1.50 and
+uses a 45° body-tilt fall cutoff so the Go1 can lean with the ramp. The Pi's
+deployed controller still trips at 25° of body tilt. Ramp angle and robot
+body tilt are measured separately. Physical use needs its own validation.
 
 After finding a flat checkpoint that walks steadily in simulation, resume it
 in the slope task. For example, in Colab for a flat run named `colab-walk-debug`:
@@ -108,7 +113,7 @@ in the slope task. For example, in Colab for a flat run named `colab-walk-debug`
 WANDB_MODE=disabled uv run --no-sync train \
   Mjlab-Velocity-Slope-Unitree-Go1-Hardware \
   --gpu-ids '[0]' --env.scene.num-envs 256 --agent.max-iterations 300 \
-  --agent.save-interval 50 --agent.run-name colab-go1-slope \
+  --agent.save-interval 50 --agent.run-name colab-go1-slope30 \
   --agent.upload-model False --agent.resume True \
   --agent.load-run '.*_colab-walk-debug$' --agent.load-checkpoint 'model_[0-9]+[.]pt$'
 ```
@@ -118,15 +123,17 @@ specific flat run and checkpoint you evaluated. The iteration count is
 additional training from the selected checkpoint. For fresh slope training,
 omit the three resume and checkpoint selector flags.
 
-The slope viewer starts at the bottom of a nominal 8° incline. Use **Twist → Enable**
-and `lin_vel_x = 0.20` to test uphill tracking. Load the same checkpoint with
-the flat hardware task to compare its flat gait. Both tasks store runs under
-`logs/rsl_rl/go1_hardware_velocity/` with distinct run names.
+The slope viewer has two nominal 30° ramps. With two environments, environment
+0 starts at the bottom and environment 1 starts at the top. In each, use
+**Twist → Enable** and `lin_vel_x = 0.20` to test forward climbing or descending.
+Load the same checkpoint with the flat hardware task to compare its flat gait.
+Both tasks store runs under `logs/rsl_rl/go1_hardware_velocity/` with distinct
+run names.
 
 ```bash
 uv run play Mjlab-Velocity-Slope-Unitree-Go1-Hardware \
   --checkpoint-file /path/to/selected-slope-run/model_600.pt \
-  --num-envs 1 --viewer viser
+  --num-envs 2 --viewer viser
 ```
 
 ### Pack and validate an actor before powering the robot
